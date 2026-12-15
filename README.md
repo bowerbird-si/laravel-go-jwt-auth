@@ -66,10 +66,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jwt-auth/blob/main/do
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-2 tests · 0 PHP fixtures (counted by `kit readme`)
+24 tests · 0 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-rust-jwt-auth`](https://github.com/bowerbird-si/laravel-rust-jwt-auth): the Rust version of this package.
 <!-- /kit:related -->
 
 ## Contributing
