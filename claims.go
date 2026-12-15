@@ -88,7 +88,8 @@ func ValidatePayload(claims map[string]any, header Header, cfg ValidatorConfig, 
 	nowSec := now.UTC().Unix()
 	leeway := int64(cfg.Leeway / time.Second)
 	latest := secondThreshold(nowSec, leeway)
-	if iat != nil && iat.Cmp(latest) > 0 {
+	// PHP constructs IssuedAt before applying the configured leeway.
+	if iat != nil && iat.Cmp(secondThreshold(nowSec, 0)) > 0 {
 		return nil, ErrTokenIssuedInFuture
 	}
 	if refreshFlow {

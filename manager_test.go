@@ -29,12 +29,12 @@ func TestClaimBoundaries(t *testing.T) {
 		refresh bool
 		want    error
 	}{
-		{"normal boundaries inclusive", map[string]any{"iat": 102, "nbf": 102, "exp": 98}, false, nil},
-		{"iat outside leeway", map[string]any{"iat": 103}, false, ErrTokenIssuedInFuture},
+		{"normal boundaries inclusive", map[string]any{"iat": 100, "nbf": 102, "exp": 98}, false, nil},
+		{"future iat within leeway", map[string]any{"iat": 101}, false, ErrTokenIssuedInFuture},
 		{"nbf outside leeway", map[string]any{"nbf": 103}, false, ErrTokenNotYetValid},
 		{"exp outside leeway", map[string]any{"exp": 97}, false, ErrTokenExpired},
 		{"fractional expiration", map[string]any{"exp": 97.999}, false, ErrTokenExpired},
-		{"fractional issue time", map[string]any{"iat": 102.001}, false, ErrTokenIssuedInFuture},
+		{"fractional issue time", map[string]any{"iat": 100.001}, false, ErrTokenIssuedInFuture},
 		{"refresh ignores expiry and nbf", map[string]any{"iat": 88, "exp": 0, "nbf": 500}, true, nil},
 		{"refresh past deadline", map[string]any{"iat": 87}, true, ErrTokenRefreshExpired},
 		{"refresh missing iat", map[string]any{}, true, ErrTokenInvalid},

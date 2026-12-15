@@ -103,7 +103,11 @@ func (s *MemoryStorage) AddIfAbsent(ctx context.Context, key string, entry Black
 	if old, found := s.active(key, now); found {
 		return false, old.entry, nil
 	}
-	s.entries[key] = memoryEntry{entry: entry, expiry: now.Add(ttl)}
+	stored := memoryEntry{entry: entry}
+	if !entry.Forever {
+		stored.expiry = now.Add(ttl)
+	}
+	s.entries[key] = stored
 	return true, BlacklistEntry{}, nil
 }
 

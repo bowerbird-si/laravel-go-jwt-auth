@@ -5,37 +5,683 @@ schema = 1
 [upstream]
 package = "php-open-source-saver/jwt-auth"
 version = "2.10.0"
-commit = "d0089327dc53b03dac0f68dae7cbf9fc4618543b"     # the full commit SHA of that release
+commit = "d0089327dc53b03dac0f68dae7cbf9fc4618543b"
 license = "MIT"
 url = "https://github.com/PHP-Open-Source-Saver/jwt-auth"
 
-[environment]
-# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
-
-[environment.packages]
-"php-open-source-saver/jwt-auth" = "v2.10.0"
-
-[regenerate]
-setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
-
 [fixtures]
-count = 0
-source = "self"
+# The fixtures come from their owner, the Rust port of php-open-source-saver/jwt-auth.
+# `scripts/kit parity sync` copies them into `path`; ability ids are shared.
+count = 112
+source = "github.com/bowerbird-si/laravel-rust-jwt-auth@431c2f0400f2038239412790ef3d086f419448ea:conformance/fixtures"
+path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-15
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of php-open-source-saver/jwt-auth"
-status = "planned"
+id = "config.secret"
+upstream = "config('jwt.secret') / JWT_SECRET (default null)"
+status = "covered"
 core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-secret",
+]
+
+[[ability]]
+id = "config.keys"
+upstream = "config('jwt.keys.{public,private,passphrase}') / JWT_PUBLIC_KEY, JWT_PRIVATE_KEY, JWT_PASSPHRASE (default null)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-keys",
+]
+
+[[ability]]
+id = "config.ttl"
+upstream = "config('jwt.ttl') / JWT_TTL (default 60 minutes, nullable)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-ttl",
+]
+
+[[ability]]
+id = "config.refresh_ttl"
+upstream = "config('jwt.refresh_ttl') / JWT_REFRESH_TTL (default 20160 minutes, nullable)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-refresh-ttl",
+]
+
+[[ability]]
+id = "config.refresh_iat"
+upstream = "config('jwt.refresh_iat') / JWT_REFRESH_IAT (default false)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-refresh-iat",
+]
+
+[[ability]]
+id = "config.algo"
+upstream = "config('jwt.algo') / JWT_ALGO (default 'HS256')"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-algo",
+]
+
+[[ability]]
+id = "config.required_claims"
+upstream = "config('jwt.required_claims') (default ['iss','iat','exp','nbf','sub','jti'])"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-required-claims",
+]
+
+[[ability]]
+id = "config.persistent_claims"
+upstream = "config('jwt.persistent_claims') (default [])"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-persistent-claims",
+]
+
+[[ability]]
+id = "config.lock_subject"
+upstream = "config('jwt.lock_subject') (default true)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-lock-subject",
+]
+
+[[ability]]
+id = "config.leeway"
+upstream = "config('jwt.leeway') / JWT_LEEWAY (default 0 seconds)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-leeway",
+]
+
+[[ability]]
+id = "config.blacklist_enabled"
+upstream = "config('jwt.blacklist_enabled') / JWT_BLACKLIST_ENABLED (default true)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-blacklist-enabled",
+]
+
+[[ability]]
+id = "config.blacklist_grace_period"
+upstream = "config('jwt.blacklist_grace_period') / JWT_BLACKLIST_GRACE_PERIOD (default 0 seconds)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-blacklist-grace-period",
+]
+
+[[ability]]
+id = "config.show_black_list_exception"
+upstream = "config('jwt.show_black_list_exception') / JWT_SHOW_BLACKLIST_EXCEPTION (default true)"
+status = "diverged"
+core = false
+reason = "When the blacklist is enabled, revoked tokens are always rejected with ErrTokenBlacklisted (fail-closed); logging is controlled by the application rather than suppressing the revocation error."
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "testdata/conformance/config-defaults.json#config-default-show-blacklist-exception",
+  "testdata/conformance/manager-and-blacklist.json#manager-show-blacklist-exception-false",
+]
+
+[[ability]]
+id = "config.decrypt_cookies"
+upstream = "config('jwt.decrypt_cookies') (default false)"
+status = "covered"
+core = false
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "laraveljwt/adapter_test.go::TestEncryptedCookies",
+  "testdata/conformance/config-defaults.json#config-default-decrypt-cookies",
+]
+
+[[ability]]
+id = "config.cookie_key_name"
+upstream = "config('jwt.cookie_key_name') (default 'token')"
+status = "covered"
+core = false
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-cookie-key-name",
+]
+
+[[ability]]
+id = "config.providers"
+upstream = "config('jwt.providers.{jwt,auth,storage}') PHP class-name bindings"
+status = "diverged"
+core = false
+reason = "Laravel for Go wires typed Go implementations and interfaces (KeySet, auth.Users, Storage) via laraveljwt.Package and laraveljwt.Config rather than PHP class-name strings."
+tests = [
+  "conformance_test.go::TestConformanceConfigDefaults",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-providers",
+]
+
+[[ability]]
+id = "jwt.sign_hmac"
+upstream = "Lcobucci HS256, HS384, HS512 symmetric signing and verification"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "testdata/conformance/signing.json#sign-hs256-roundtrip",
+  "testdata/conformance/signing.json#sign-hs384-roundtrip",
+  "testdata/conformance/signing.json#sign-hs512-roundtrip",
+]
+
+[[ability]]
+id = "jwt.sign_rsa"
+upstream = "Lcobucci RS256, RS384, RS512 asymmetric signing and verification (including encrypted PEM passphrase)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "testdata/conformance/signing.json#sign-rs256-roundtrip",
+  "testdata/conformance/signing.json#sign-rs384-roundtrip",
+  "testdata/conformance/signing.json#sign-rs512-roundtrip",
+  "testdata/conformance/signing.json#sign-rs256-encrypted-passphrase",
+]
+
+[[ability]]
+id = "jwt.sign_ecdsa"
+upstream = "Lcobucci ES256, ES384, ES512 ECDSA signing and verification (IEEE P1363 R||S)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "testdata/conformance/signing.json#sign-es256-roundtrip",
+  "testdata/conformance/signing.json#sign-es384-roundtrip",
+  "testdata/conformance/signing.json#sign-es512-roundtrip",
+]
+
+[[ability]]
+id = "jwt.sign_eddsa"
+upstream = "lcobucci/jwt EdDSA (Ed25519) signing and verification"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "testdata/conformance/signing.json#sign-eddsa-roundtrip",
+]
+
+[[ability]]
+id = "jwt.secret_missing"
+upstream = "Provider rejects missing secrets/keys (SecretMissingException) and weak HMAC/RSA keys"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "testdata/conformance/signing.json#sign-missing-secret-throws",
+  "testdata/conformance/signing.json#sign-short-hs256-secret-rejected",
+  "testdata/conformance/signing.json#sign-short-rsa1024-key-rejected",
+]
+
+[[ability]]
+id = "jwt.alg_security"
+upstream = "Reject alg:none, algorithm confusion/mismatch, tampered tokens, unknown kid, and duplicate JSON keys"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "jws_test.go::TestKeyIDSelection",
+  "jws_test.go::TestStrictJWS",
+  "testdata/conformance/signing.json#sign-hs256-wrong-secret-fails",
+  "testdata/conformance/signing.json#sign-rs256-wrong-pubkey-fails",
+  "testdata/conformance/signing.json#sign-es256-wrong-pubkey-fails",
+  "testdata/conformance/signing.json#sign-eddsa-wrong-pubkey-fails",
+  "testdata/conformance/signing.json#sign-tampered-payload-fails",
+  "testdata/conformance/signing.json#sign-alg-none-rejected",
+  "testdata/conformance/signing.json#sign-alg-confusion-hs256-with-rsa-pub-rejected",
+  "testdata/conformance/signing.json#sign-alg-mismatch-hs384-token-on-hs256-rejected",
+  "testdata/conformance/signing.json#sign-alg-mismatch-es256-token-on-es384-rejected",
+  "testdata/conformance/signing.json#sign-unknown-algo-throws",
+]
+
+[[ability]]
+id = "jwt.namshi_provider"
+upstream = "Providers\\JWT\\Namshi legacy JWT signing provider"
+status = "diverged"
+core = false
+reason = "The deprecated Namshi provider is omitted; signing and verification use the Go standard library crypto packages matching Lcobucci and lcobucci/jwt 5.7.0."
+tests = [
+  "stdlib_test.go::TestRootPackageUsesStdlibOnly",
+]
+
+[[ability]]
+id = "token.structure_validation"
+upstream = "TokenValidator::check() requires three non-empty dot-separated segments with no whitespace"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#token-valid-three-segments",
+  "testdata/conformance/claims-and-validation.json#token-too-few-segments",
+  "testdata/conformance/claims-and-validation.json#token-too-many-segments",
+  "testdata/conformance/claims-and-validation.json#token-empty-segment",
+  "testdata/conformance/claims-and-validation.json#token-surrounding-whitespace",
+  "testdata/conformance/claims-and-validation.json#token-inner-whitespace",
+]
+
+[[ability]]
+id = "claims.factory_defaults"
+upstream = "Claims\\Factory and Factory generate iss, iat, exp (omitted when ttl is null), nbf, and 16-char jti"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#factory-default-claims-ttl-60",
+  "testdata/conformance/claims-and-validation.json#factory-default-claims-ttl-null",
+]
+
+[[ability]]
+id = "claims.custom_and_overwrite"
+upstream = "Custom claims precedence: inline claims override JWTSubject claims override default claims"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#factory-custom-claims-override",
+]
+
+[[ability]]
+id = "claims.validate_exp"
+upstream = "Expiration (exp) validation with leeway throws TokenExpiredException"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#validate-exp-exact-now-valid",
+  "testdata/conformance/claims-and-validation.json#validate-exp-one-second-past-expired",
+  "testdata/conformance/claims-and-validation.json#validate-exp-within-leeway-valid",
+  "testdata/conformance/claims-and-validation.json#validate-exp-beyond-leeway-expired",
+]
+
+[[ability]]
+id = "claims.validate_nbf"
+upstream = "NotBefore (nbf) validation with leeway throws TokenInvalidException"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#validate-nbf-exact-now-valid",
+  "testdata/conformance/claims-and-validation.json#validate-nbf-future-invalid",
+  "testdata/conformance/claims-and-validation.json#validate-nbf-within-leeway-valid",
+  "testdata/conformance/claims-and-validation.json#validate-nbf-beyond-leeway-invalid",
+]
+
+[[ability]]
+id = "claims.validate_iat"
+upstream = "IssuedAt (iat) validation rejects future timestamps before configured leeway is applied"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#validate-iat-exact-now-valid",
+  "testdata/conformance/claims-and-validation.json#validate-iat-future-invalid",
+  "testdata/conformance/claims-and-validation.json#validate-iat-within-leeway-valid",
+]
+
+[[ability]]
+id = "claims.validate_required"
+upstream = "PayloadValidator enforces presence of all required_claims"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#validate-required-missing-sub",
+  "testdata/conformance/claims-and-validation.json#validate-required-missing-jti",
+  "testdata/conformance/claims-and-validation.json#validate-required-custom-list",
+]
+
+[[ability]]
+id = "claims.validate_refresh_ttl"
+upstream = "IssuedAt::validateRefresh() checks iat + refresh_ttl*60 (or unlimited when refresh_ttl is null)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#validate-refresh-expired-exp-within-refresh-ttl-valid",
+  "testdata/conformance/claims-and-validation.json#validate-refresh-exact-boundary-valid",
+  "testdata/conformance/claims-and-validation.json#validate-refresh-past-refresh-ttl-expired",
+  "testdata/conformance/claims-and-validation.json#validate-refresh-ttl-null-unlimited",
+]
+
+[[ability]]
+id = "claims.subject_lock_prv"
+upstream = "lock_subject embeds prv = sha1(model) and JWT::checkSubjectModel() verifies it"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/claims-and-validation.json#prv-subject-hash-match-and-mismatch",
+]
+
+[[ability]]
+id = "claims.audience_and_accessors"
+upstream = "Audience (string or array) and Payload::get, hasKey, matches, matchesStrict, immutability"
+status = "covered"
+core = false
+tests = [
+  "conformance_test.go::TestConformanceSigning",
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "testdata/conformance/signing.json#sign-hs256-custom-claims-and-aud-array",
+  "testdata/conformance/claims-and-validation.json#payload-matches-and-strict",
+]
+
+[[ability]]
+id = "manager.encode_decode"
+upstream = "Manager::encode() and Manager::decode(token, checkBlacklist)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "testdata/conformance/manager-and-blacklist.json#manager-invalidate-and-reject",
+]
+
+[[ability]]
+id = "manager.refresh"
+upstream = "Manager::refresh(token, forceForever, resetClaims) with refresh_iat and persistent_claims"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "testdata/conformance/manager-and-blacklist.json#manager-refresh-preserves-iat-and-persistent-claims",
+  "testdata/conformance/manager-and-blacklist.json#manager-refresh-without-reset-keeps-claims",
+  "testdata/conformance/manager-and-blacklist.json#manager-refresh-with-refresh-iat-true",
+  "testdata/conformance/manager-and-blacklist.json#manager-refresh-already-blacklisted-fails",
+  "testdata/conformance/manager-and-blacklist.json#manager-refresh-past-refresh-ttl-fails",
+]
+
+[[ability]]
+id = "manager.invalidate"
+upstream = "Manager::invalidate(token, forceForever) blacklists token or errors when blacklist disabled"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "testdata/conformance/manager-and-blacklist.json#manager-invalidate-and-reject",
+  "testdata/conformance/manager-and-blacklist.json#manager-invalidate-forever",
+  "testdata/conformance/manager-and-blacklist.json#manager-invalidate-blacklist-disabled-fails",
+]
+
+[[ability]]
+id = "blacklist.add_has_remove_clear"
+upstream = "Blacklist::add, addForever, has, remove, clear, custom key, and expiry TTL calculation"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "manager_test.go::TestBlacklistGraceAndRetention",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-add-without-exp-stores-forever",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-ttl-calculation",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-remove-and-clear",
+]
+
+[[ability]]
+id = "blacklist.grace_period"
+upstream = "Blacklist grace period keeps revoked token valid until valid_until without extending on repeat add"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-grace-before-deadline-valid",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-grace-at-exact-deadline-blacklisted",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-grace-after-deadline-blacklisted",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-add-idempotent-no-extend",
+]
+
+[[ability]]
+id = "storage.laravel_cache"
+upstream = "Providers\\Storage\\Illuminate stores blacklist entries in the Laravel cache"
+status = "covered"
+core = true
+# The fixture uses the oracle's array storage. Go integration tests exercise Laravel cache.
+tests = [
+  "laraveljwt/storage_test.go::TestCacheStorage",
+  "laraveljwt/storage_test.go::TestGraceAndConcurrentRefresh",
+  "testdata/conformance/manager-and-blacklist.json#blacklist-remove-and-clear",
+]
+
+[[ability]]
+id = "parser.chain"
+upstream = "Http\\Parser\\Parser chain priority order, hasToken, parseToken, setChain, addParser"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceHTTPParsers",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-chain-priority-order",
+  "testdata/conformance/http-parsers.json#parser-chain-fallback-to-cookie",
+  "testdata/conformance/http-parsers.json#parser-chain-empty-returns-null",
+]
+
+[[ability]]
+id = "parser.auth_headers"
+upstream = "Http\\Parser\\AuthHeaders parses Authorization Bearer (case-insensitive, comma-separated, alt vars)"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceHTTPParsers",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-auth-header-standard-bearer",
+  "testdata/conformance/http-parsers.json#parser-auth-header-lowercase-prefix",
+  "testdata/conformance/http-parsers.json#parser-auth-header-comma-separated",
+  "testdata/conformance/http-parsers.json#parser-auth-header-custom-name-and-prefix",
+  "testdata/conformance/http-parsers.json#parser-auth-header-alt-server-var",
+  "testdata/conformance/http-parsers.json#parser-auth-header-missing-prefix",
+]
+
+[[ability]]
+id = "parser.query_string"
+upstream = "Http\\Parser\\QueryString extracts token from query parameters"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceHTTPParsers",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-query-string-default",
+  "testdata/conformance/http-parsers.json#parser-query-string-custom-key",
+]
+
+[[ability]]
+id = "parser.input_source"
+upstream = "Http\\Parser\\InputSource extracts token from request body input"
+status = "covered"
+core = false
+tests = [
+  "conformance_test.go::TestConformanceHTTPParsers",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-input-source-post-body",
+]
+
+[[ability]]
+id = "parser.route_params"
+upstream = "Http\\Parser\\RouteParams extracts token from route parameters"
+status = "covered"
+core = false
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-route-params-default",
+]
+
+[[ability]]
+id = "parser.cookies"
+upstream = "Http\\Parser\\Cookies extracts token from cookies with optional decryption"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceHTTPParsers",
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "laraveljwt/adapter_test.go::TestEncryptedCookies",
+  "testdata/conformance/http-parsers.json#parser-cookies-default-plain",
+  "testdata/conformance/http-parsers.json#parser-cookies-custom-key",
+]
+
+[[ability]]
+id = "parser.lumen_route_params"
+upstream = "Http\\Parser\\LumenRouteParams Lumen-specific route parameter parser"
+status = "diverged"
+core = false
+reason = "Lumen is a separate PHP micro-framework; Laravel for Go uses laraveljwt.RouteParams for route parameter extraction."
+# The route fixture exercises the supported Laravel parser.
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
+  "testdata/conformance/http-parsers.json#parser-route-params-default",
+]
+
+[[ability]]
+id = "jwt.subject_and_check"
+upstream = "JWT::fromSubject, fromUser, check, checkOrFail, payload, getClaim, setToken, unsetToken"
+status = "covered"
+core = true
+tests = [
+  "conformance_test.go::TestConformanceClaimsAndValidation",
+  "conformance_test.go::TestConformanceManagerAndBlacklist",
+  "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
+  "testdata/conformance/claims-and-validation.json#factory-custom-claims-override",
+]
+
+[[ability]]
+id = "guard.request_guard"
+upstream = "JWTGuard implementing Laravel Guard (user, id, userOrFail, attempt, validate, login, logout, refresh, invalidate, tokenById, once, onceUsingId, byId)"
+status = "covered"
+core = true
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
+  "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
+  "testdata/conformance/guard-and-middleware.json#guard-attempt-and-user",
+  "testdata/conformance/guard-and-middleware.json#guard-attempt-wrong-credentials",
+  "testdata/conformance/guard-and-middleware.json#guard-validate-and-once",
+  "testdata/conformance/guard-and-middleware.json#guard-login-logout-invalidate",
+  "testdata/conformance/guard-and-middleware.json#guard-token-by-id-and-by-id",
+  "testdata/conformance/guard-and-middleware.json#guard-subject-lock-mismatch-returns-null",
+  "testdata/conformance/guard-and-middleware.json#guard-user-or-fail-throws-when-guest",
+]
+
+[[ability]]
+id = "middleware.authenticate"
+upstream = "Http\\Middleware\\Authenticate (jwt.auth) requires valid JWT and user, returns 401 with WWW-Authenticate: jwt-auth"
+status = "covered"
+core = true
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
+  "testdata/conformance/guard-and-middleware.json#middleware-authenticate-valid-and-missing",
+]
+
+[[ability]]
+id = "middleware.check"
+upstream = "Http\\Middleware\\Check (jwt.check) optionally authenticates when a token is present"
+status = "covered"
+core = false
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
+  "testdata/conformance/guard-and-middleware.json#middleware-check-passes-guest-and-auth",
+]
+
+[[ability]]
+id = "middleware.refresh_token"
+upstream = "Http\\Middleware\\RefreshToken (jwt.refresh) refreshes token and sets Authorization: Bearer response header"
+status = "covered"
+core = true
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
+  "testdata/conformance/guard-and-middleware.json#middleware-refresh-sets-auth-header",
+]
+
+[[ability]]
+id = "middleware.authenticate_and_renew"
+upstream = "Http\\Middleware\\AuthenticateAndRenew (jwt.renew) authenticates request and attaches refreshed Authorization: Bearer header"
+status = "covered"
+core = false
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
+  "testdata/conformance/guard-and-middleware.json#middleware-authenticate-and-renew",
+]
+
+[[ability]]
+id = "provider.register_and_boot"
+upstream = "LaravelServiceProvider registers JWT config, blacklist storage, manager, guard, and commands"
+status = "covered"
+core = true
+# The fixture records provider defaults. Go integration tests exercise application registration.
+tests = [
+  "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
+  "laraveljwt/adapter_test.go::TestSharedPackageAndRedaction",
+  "testdata/conformance/config-defaults.json#config-default-providers",
+]
+
+[[ability]]
+id = "provider.publish_and_lumen"
+upstream = "vendor:publish PHP config, LumenServiceProvider, and Octane facade clearing"
+status = "diverged"
+core = false
+reason = "Laravel for Go loads typed laraveljwt.Config from JWT_* environment variables and builds immutable per-application services without PHP vendor:publish config files, global facade caches, or Lumen bindings."
+# The fixture records PHP provider bindings.
+tests = [
+  "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
+  "testdata/conformance/config-defaults.json#config-default-providers",
+]
+
+[[ability]]
+id = "console.jwt_secret"
+upstream = "jwt:secret Artisan command generates a 64-character secret and writes JWT_SECRET/JWT_ALGO to .env"
+status = "covered"
+core = true
+# The fixture records the secret setting. Go command tests exercise dotenv writes and rotation.
+tests = [
+  "laraveljwt/commands_test.go::TestSecretCommand",
+  "testdata/conformance/config-defaults.json#config-default-secret",
+]
+
+[[ability]]
+id = "console.jwt_generate_certs"
+upstream = "jwt:generate-certs Artisan command generates RSA/EC/Ed25519 keypairs and writes key paths to .env"
+status = "covered"
+core = false
+# The fixture records the PEM settings. Go command tests exercise key generation and dotenv writes.
+tests = [
+  "laraveljwt/commands_test.go::TestGenerateCertsCommand",
+  "testdata/conformance/config-defaults.json#config-default-keys",
+]

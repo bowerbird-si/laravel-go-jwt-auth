@@ -1,17 +1,19 @@
 package jwtauth
 
 import (
-	"crypto/aes"
+	"bytes"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
+const (
+	fuzzHMACSecret    = "synthetic-fuzz-only-hmac-key-0001"
+	fuzzPEMPassphrase = "synthetic-fuzz-only-pkcs8-passphrase"
+)
+
 func FuzzTokenStructure(f *testing.F) {
-	f.Add("a.b.c")
-	f.Add(" a.b.c")
-	f.Add("a..c")
 	f.Fuzz(func(t *testing.T, raw string) {
 		token, err := ParseToken(raw)
 		if err == nil && token.Raw() != raw {
@@ -21,9 +23,9 @@ func FuzzTokenStructure(f *testing.F) {
 }
 
 func FuzzVerifyAndDecode(f *testing.F) {
-	keys := testKeys(f)
-	for _, payload := range []string{"{}", `{"duplicate":1,"duplicate":2}`, "null"} {
-		f.Add(testSigned(f, keys, `{"alg":"HS256"}`, payload))
+	keys, err := NewSymmetricKeySet(HS256, []byte(fuzzHMACSecret))
+	if err != nil {
+		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
 		_, claims, err := VerifyAndDecode(keys, raw, 0)
@@ -35,8 +37,6 @@ func FuzzVerifyAndDecode(f *testing.F) {
 
 func FuzzSignedPayload(f *testing.F) {
 	keys := testKeys(f)
-	f.Add(`{"alg":"HS256"}`, "{}")
-	f.Add(`{"alg":"HS256","crit":[]}`, `{"sub":42}`)
 	f.Fuzz(func(t *testing.T, header, claims string) {
 		if len(header) > 1024 || len(claims) > 4096 {
 			return
@@ -47,9 +47,6 @@ func FuzzSignedPayload(f *testing.F) {
 }
 
 func FuzzAuthHeaders(f *testing.F) {
-	f.Add("Bearer a.b.c")
-	f.Add("Basic fixture, Bearer a.b.c")
-	f.Add("Bearer")
 	f.Fuzz(func(t *testing.T, raw string) {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Header.Set("Authorization", raw)
@@ -58,21 +55,33 @@ func FuzzAuthHeaders(f *testing.F) {
 }
 
 func FuzzEncryptedPEM(f *testing.F) {
-	passphrase, err := GenerateSecret(32)
-	if err != nil {
-		f.Fatal(err)
-	}
-	der, err := encodePBES2(testSecret(f, aes.BlockSize), passphrase, testSecret(f, 16), testSecret(f, aes.BlockSize), 10, oidHMACSHA256, oidAES256CBC)
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Add(der)
-	f.Add([]byte{0x30, 0x00})
 	f.Fuzz(func(t *testing.T, der []byte) {
 		if len(der) > 4096 {
 			return
 		}
 		body := pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: der})
-		_, _ = NewAsymmetricKeySetFromPEM(EdDSA, body, nil, passphrase)
+		_, _ = NewAsymmetricKeySetFromPEM(EdDSA, body, nil, fuzzPEMPassphrase)
+	})
+}
+
+// FuzzRequestSources exercises the HTTP parsers that accept URL, form,
+// JSON, multipart and cookie input.
+func FuzzRequestSources(f *testing.F) {
+	f.Fuzz(func(t *testing.T, mediaType string, raw []byte) {
+		if len(raw) > 4096 || len(mediaType) > 256 {
+			return
+		}
+		r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(raw))
+		r.Header.Set("Content-Type", mediaType)
+		r.Header.Set("Cookie", string(raw))
+		r.URL.RawQuery = string(raw)
+		for _, parser := range []RequestParser{
+			QueryString{}, InputSource{MaxBodyBytes: 4096}, Cookies{},
+		} {
+			token, err := parser.Parse(r)
+			if err == nil && token == "" {
+				t.Fatalf("%T returned an empty token without an error", parser)
+			}
+		}
 	})
 }

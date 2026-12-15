@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/des"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha1"
@@ -16,15 +17,16 @@ import (
 )
 
 var (
-	oidPBES2      = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
-	oidPBKDF2     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
-	oidHMACSHA1   = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 7}
-	oidHMACSHA256 = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 9}
-	oidHMACSHA384 = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 10}
-	oidHMACSHA512 = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 11}
-	oidAES128CBC  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 2}
-	oidAES192CBC  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 22}
-	oidAES256CBC  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}
+	oidPBES2        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
+	oidPBKDF2       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
+	oidHMACSHA1     = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 7}
+	oidHMACSHA256   = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 9}
+	oidHMACSHA384   = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 10}
+	oidHMACSHA512   = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 11}
+	oidTripleDESCBC = asn1.ObjectIdentifier{1, 2, 840, 113549, 3, 7}
+	oidAES128CBC    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 2}
+	oidAES192CBC    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 22}
+	oidAES256CBC    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}
 )
 
 type encryptedPrivateKey struct {
@@ -127,11 +129,17 @@ func decryptPKCS8(der []byte, passphrase string) ([]byte, bool) {
 		!parseIdentifier(kdfRaw, &kdf) || !kdf.Algorithm.Equal(oidPBKDF2) || !parseIdentifier(cipherRaw, &scheme) {
 		return nil, false
 	}
+	// Triple DES is supported only for importing existing PKCS#8 keys.
+	// All new encrypted keys use AES-256-CBC.
+	newCipher, blockSize := aes.NewCipher, aes.BlockSize
+	keyLen := aesKeyLength(scheme.Algorithm)
+	if scheme.Algorithm.Equal(oidTripleDESCBC) {
+		newCipher, blockSize, keyLen = des.NewTripleDESCipher, des.BlockSize, 24
+	}
 	rest, err := asn1.Unmarshal(scheme.Parameters.FullBytes, &iv)
-	if err != nil || len(rest) != 0 || len(iv) != aes.BlockSize || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+	if err != nil || len(rest) != 0 || len(iv) != blockSize || len(data) == 0 || len(data)%blockSize != 0 {
 		return nil, false
 	}
-	keyLen := aesKeyLength(scheme.Algorithm)
 	p, ok := parseKDF(kdf.Parameters.FullBytes)
 	if !ok || keyLen == 0 || (p.KeyLength != 0 && p.KeyLength != keyLen) ||
 		len(p.Salt) == 0 || p.Iterations < 1 || p.Iterations > maxPBES2Iterations {
@@ -146,15 +154,15 @@ func decryptPKCS8(der []byte, passphrase string) ([]byte, bool) {
 		return nil, false
 	}
 	defer clear(key)
-	block, err := aes.NewCipher(key)
+	block, err := newCipher(key)
 	if err != nil {
 		return nil, false
 	}
 	plain := make([]byte, len(data))
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, data)
 	padding := int(plain[len(plain)-1])
-	valid := subtle.ConstantTimeLessOrEq(1, padding) & subtle.ConstantTimeLessOrEq(padding, aes.BlockSize)
-	for i := 1; i <= aes.BlockSize; i++ {
+	valid := subtle.ConstantTimeLessOrEq(1, padding) & subtle.ConstantTimeLessOrEq(padding, blockSize)
+	for i := 1; i <= blockSize; i++ {
 		required := subtle.ConstantTimeLessOrEq(i, padding)
 		matches := subtle.ConstantTimeByteEq(plain[len(plain)-i], byte(padding))
 		valid &= (1 - required) | matches
