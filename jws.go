@@ -31,7 +31,13 @@ type Token struct{ raw string }
 // ParseToken wraps a compact JWT after validating its structure, as jwt-auth's Token does.
 // Signature and claim validation are performed by Manager.Decode.
 func ParseToken(raw string) (Token, error) {
-	if err := ValidateTokenStructure(raw); err != nil {
+	return ParseTokenWithLimit(raw, DefaultMaxTokenBytes)
+}
+
+// ParseTokenWithLimit wraps a compact JWT with a caller-provided size limit.
+// A nonpositive limit uses DefaultMaxTokenBytes.
+func ParseTokenWithLimit(raw string, maxBytes int) (Token, error) {
+	if err := ValidateTokenStructure(raw, maxBytes); err != nil {
 		return Token{}, err
 	}
 	return Token{raw: raw}, nil

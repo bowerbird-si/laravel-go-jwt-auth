@@ -62,11 +62,11 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jwt-auth/blob/main/do
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-jwt-auth` | none | — | — | 1.27 |
+| `github.com/bowerbird-si/laravel-go-jwt-auth` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-24 tests · 0 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+35 tests · 0 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -1,0 +1,123 @@
+package laraveljwt_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
+	jwt "github.com/bowerbird-si/laravel-go-jwt-auth/laraveljwt"
+	"github.com/joho/godotenv"
+	"go.laravel.com/laraveltest"
+)
+
+func TestSecretCommand(t *testing.T) {
+	opts := baseOptions(t, jwt.New())
+	c := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	path := filepath.Join(t.TempDir(), ".env")
+	result := c.CommandArgs([]string{"jwt:secret", "--show", "--env", path}).AssertSuccessful()
+	if len(strings.TrimSpace(result.Stdout)) != 64 {
+		t.Fatal("show did not write a 64-character secret")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("show edited dotenv")
+	}
+	c.CommandArgs([]string{"jwt:secret", "--env", path}).AssertSuccessful()
+	mode(t, path, 0o600)
+	env := dotenv(t, path)
+	original := env["JWT_SECRET"]
+	if len(original) != 64 || env["JWT_ALGO"] != "HS256" {
+		t.Fatal("dotenv does not contain the generated secret and algorithm")
+	}
+	c.CommandArgs([]string{"jwt:secret", "--always-no", "--env", path}).AssertSuccessful()
+	c.CommandArgs([]string{"jwt:secret", "--no-interaction", "--env", path}).AssertFailed()
+	if dotenv(t, path)["JWT_SECRET"] != original {
+		t.Fatal("command overwrote secret without confirmation")
+	}
+	c.CommandArgs([]string{"jwt:secret", "-f", "--env", path}).AssertSuccessful()
+	if replacement := dotenv(t, path)["JWT_SECRET"]; len(replacement) != 64 || replacement == original {
+		t.Fatal("forced secret generation did not rotate the secret")
+	}
+}
+
+func TestGenerateCertsCommand(t *testing.T) {
+	opts := baseOptions(t, jwt.New())
+	c := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	for _, tc := range []struct{ family, sha, algorithm string }{
+		{"rsa", "384", "RS384"}, {"ec", "256", "ES256"}, {"ed25519", "512", "EdDSA"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "certs with spaces")
+			path := filepath.Join(filepath.Dir(dir), ".env")
+			// A quoted multiline value may contain text that looks like an env assignment.
+			if err := os.WriteFile(path, []byte("# Keep this comment\nOTHER='line\nJWT_ALGO=example'\nJWT_ALGO=HS256\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			passphrase := secret(t)
+			args := []string{"jwt:generate-certs", "--algo", tc.family, "--sha", tc.sha,
+				"--dir", dir, "--env", path, "--passphrase", passphrase}
+			result := c.CommandArgs(args)
+			if result.Code != 0 || strings.Contains(result.Stderr+result.Stdout, passphrase) {
+				t.Fatal("certificate command failed or exposed the passphrase")
+			}
+			env := dotenv(t, path)
+			if env["JWT_ALGO"] != tc.algorithm || env["JWT_PASSPHRASE"] != passphrase ||
+				env["OTHER"] != "line\nJWT_ALGO=example" {
+				t.Fatal("dotenv update lost values")
+			}
+			private := strings.TrimPrefix(env["JWT_PRIVATE_KEY"], "file://")
+			public := strings.TrimPrefix(env["JWT_PUBLIC_KEY"], "file://")
+			mode(t, private, 0o600)
+			mode(t, public, 0o644)
+			mode(t, path, 0o600)
+			cfg := jwt.DefaultConfig()
+			cfg.Algorithm = jwtauth.Algorithm(env["JWT_ALGO"])
+			cfg.PrivateKey, cfg.PublicKey = env["JWT_PRIVATE_KEY"], env["JWT_PUBLIC_KEY"]
+			cfg.Passphrase = jwtauth.NewSecret([]byte(env["JWT_PASSPHRASE"]))
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(public)
+			if err != nil {
+				t.Fatal("could not read public test key")
+			}
+			result = c.CommandArgs(args)
+			if result.Code == 0 || strings.Contains(result.Stderr+result.Stdout, passphrase) {
+				t.Fatal("certificate command overwrote keys without force or exposed the passphrase")
+			}
+			if unchanged, err := os.ReadFile(public); err != nil || string(unchanged) != string(before) {
+				t.Fatal("unforced execution changed the public key")
+			}
+			if tc.family == "ed25519" {
+				if result := c.CommandArgs(append(args, "--force")); result.Code != 0 {
+					t.Fatal("forced certificate replacement failed")
+				}
+				if after, err := os.ReadFile(public); err != nil || string(after) == string(before) {
+					t.Fatal("forced execution did not rotate the public key")
+				}
+				if err := cfg.Validate(); err != nil {
+					t.Fatal("forced replacement did not leave matching keys")
+				}
+			}
+		})
+	}
+}
+
+func dotenv(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := godotenv.Read(path)
+	if err != nil {
+		t.Fatal("could not parse test dotenv file")
+	}
+	return data
+}
+
+func mode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != want {
+		t.Fatalf("file mode differs from %04o", want)
+	}
+}
