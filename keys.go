@@ -247,8 +247,16 @@ func clonePublicKey(algo Algorithm, pub crypto.PublicKey) crypto.PublicKey {
 		}
 	case *ecdsa.PublicKey:
 		curve := curveFor(algo)
-		if curve != nil && key != nil && key.Curve == curve && key.X != nil && key.Y != nil && curve.IsOnCurve(key.X, key.Y) {
-			return &ecdsa.PublicKey{Curve: curve, X: new(big.Int).Set(key.X), Y: new(big.Int).Set(key.Y)}
+		if curve == nil || key == nil || key.Curve != curve {
+			return nil
+		}
+		raw, err := key.Bytes()
+		if err != nil {
+			return nil
+		}
+		copied, err := ecdsa.ParseUncompressedPublicKey(curve, raw)
+		if err == nil {
+			return copied
 		}
 	case ed25519.PublicKey:
 		if algo == EdDSA && len(key) == ed25519.PublicKeySize {
@@ -280,18 +288,24 @@ func clonePrivateKey(algo Algorithm, priv crypto.PrivateKey) (crypto.PrivateKey,
 			return copied, pub
 		}
 	case *ecdsa.PrivateKey:
-		if key == nil {
+		curve := curveFor(algo)
+		if curve == nil || key == nil || key.Curve != curve {
+			break
+		}
+		raw, err := key.Bytes()
+		if err != nil {
+			break
+		}
+		defer clear(raw)
+		copied, err := ecdsa.ParseRawPrivateKey(curve, raw)
+		if err != nil {
 			break
 		}
 		pub, ok := clonePublicKey(algo, &key.PublicKey).(*ecdsa.PublicKey)
-		if !ok || key.D == nil || key.D.Sign() <= 0 || key.D.Cmp(pub.Params().N) >= 0 {
+		if !ok || !copied.PublicKey.Equal(pub) {
 			break
 		}
-		d := new(big.Int).Set(key.D)
-		x, y := pub.ScalarBaseMult(d.Bytes())
-		if x.Cmp(pub.X) == 0 && y.Cmp(pub.Y) == 0 {
-			return &ecdsa.PrivateKey{PublicKey: *pub, D: d}, pub
-		}
+		return copied, pub
 	case ed25519.PrivateKey:
 		if algo == EdDSA && len(key) == ed25519.PrivateKeySize {
 			copied := ed25519.NewKeyFromSeed(key.Seed())
