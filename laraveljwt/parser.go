@@ -137,6 +137,10 @@ func (p *Parser) Parse(r *web.Request) (string, error) {
 		switch {
 		case errors.Is(err, jwtauth.ErrTokenAbsent):
 			continue
+		case errors.Is(err, jwtauth.ErrStorage):
+			return "", jwtauth.ErrStorage
+		case errors.Is(err, jwtauth.ErrInvalidConfig):
+			return "", jwtauth.ErrInvalidConfig
 		case err != nil:
 			return "", jwtauth.ErrTokenInvalid
 		case token != "":

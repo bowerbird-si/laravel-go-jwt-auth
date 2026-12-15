@@ -23,10 +23,12 @@ var _ jwtauth.Storage = (*CacheStorage)(nil)
 
 type wireEntry struct {
 	Forever    bool  `json:"forever"`
+	Immediate  bool  `json:"immediate,omitempty"`
 	ValidUntil int64 `json:"valid_until"`
 }
 
 type storedEntry struct {
+	Immediate  bool   `json:"immediate,omitempty"`
 	Forever    *bool  `json:"forever"`
 	ValidUntil *int64 `json:"valid_until"`
 }
@@ -78,8 +80,8 @@ func (s *CacheStorage) resolve(ctx context.Context) (c *cache.Cache, err error) 
 	default:
 		c = cache.From(ctx)
 	}
-	switch c.Store().(type) {
-	case nil, cache.DiscardStore, *cache.DiscardStore:
+	switch any(c.Store()).(type) {
+	case nil, cache.DiscardStore, *cache.DiscardStore, cache.FailoverStore, *cache.FailoverStore:
 		return nil, jwtauth.ErrStorage
 	}
 	return c, nil
@@ -117,6 +119,7 @@ func getEntry(ctx context.Context, c *cache.Cache, key string) (jwtauth.Blacklis
 		return entry, false, jwtauth.ErrStorage
 	}
 	entry.Forever = *wire.Forever
+	entry.Immediate = wire.Immediate
 	if wire.ValidUntil != nil {
 		entry.ValidUntil = *wire.ValidUntil
 	}

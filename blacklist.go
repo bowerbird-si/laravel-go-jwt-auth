@@ -13,6 +13,8 @@ import (
 type BlacklistEntry struct {
 	// Forever indicates immediate and permanent revocation.
 	Forever bool
+	// Immediate indicates revocation without grace, even across skewed clocks.
+	Immediate bool
 	// ValidUntil is the Unix second when the grace period ends.
 	ValidUntil int64
 }
@@ -252,6 +254,7 @@ func (b *Blacklist) add(ctx context.Context, payload *Payload, now time.Time, fo
 	entry := BlacklistEntry{Forever: forceForever || !payload.Has("exp") || b.refreshTTL == nil}
 	var ttl time.Duration
 	if !entry.Forever {
+		entry.Immediate = b.grace == 0
 		unix := now.Unix()
 		graceSeconds := int64(b.grace / time.Second)
 		entry.ValidUntil = math.MaxInt64
@@ -320,7 +323,7 @@ func (b *Blacklist) Has(ctx context.Context, payload *Payload) (bool, error) {
 }
 
 func (e BlacklistEntry) blocks(now time.Time) bool {
-	return e.Forever || now.Unix() >= e.ValidUntil
+	return e.Forever || e.Immediate || now.Unix() >= e.ValidUntil
 }
 
 // Remove removes a revocation, like Blacklist::remove.

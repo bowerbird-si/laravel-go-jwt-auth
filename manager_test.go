@@ -35,7 +35,8 @@ func TestClaimBoundaries(t *testing.T) {
 		{"exp outside leeway", map[string]any{"exp": 97}, false, ErrTokenExpired},
 		{"fractional expiration", map[string]any{"exp": 97.999}, false, ErrTokenExpired},
 		{"fractional issue time", map[string]any{"iat": 100.001}, false, ErrTokenIssuedInFuture},
-		{"refresh ignores expiry and nbf", map[string]any{"iat": 88, "exp": 0, "nbf": 500}, true, nil},
+		{"refresh ignores expiry", map[string]any{"iat": 88, "exp": 0, "nbf": 102}, true, nil},
+		{"refresh rejects future nbf", map[string]any{"iat": 88, "exp": 0, "nbf": 103}, true, ErrTokenNotYetValid},
 		{"refresh past deadline", map[string]any{"iat": 87}, true, ErrTokenRefreshExpired},
 		{"refresh missing iat", map[string]any{}, true, ErrTokenInvalid},
 		{"refresh future iat", map[string]any{"iat": 103}, true, ErrTokenIssuedInFuture},
@@ -451,5 +452,189 @@ func TestRefreshIATAndDisabledBlacklist(t *testing.T) {
 	}
 	if _, err := manager.Refresh(ctx, newToken.Raw()); err != nil {
 		t.Fatal("replacement has no rolling refresh window")
+	}
+}
+
+func TestRefreshRejectsFutureNotBefore(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1000, 0)
+	cfg := DefaultConfig()
+	cfg.Clock = func() time.Time { return now }
+	cfg.Keys = testKeys(t)
+	manager, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := manager.Issue(ctx, testSubject("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := manager.Decode(ctx, signed.Raw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := payload.Claims()
+	claims["nbf"] = now.Add(time.Second).Unix()
+	future, err := manager.Encode(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if replacement, err := manager.Refresh(ctx, future.Raw()); !errors.Is(err, ErrTokenNotYetValid) || replacement.Raw() != "" {
+		t.Fatalf("premature refresh returned a replacement or wrong error: %v", err)
+	}
+	now = now.Add(time.Second)
+	if _, err := manager.Refresh(ctx, future.Raw()); err != nil {
+		t.Fatalf("premature refresh consumed the original token: %v", err)
+	}
+}
+
+func TestIssuerAndAudiencePolicy(t *testing.T) {
+	now := time.Unix(1000, 0)
+	cfg := ValidatorConfig{
+		RequiredClaims: []string{}, AllowedIssuers: []string{"trusted"},
+		AllowedAudiences: []string{"api", "reports"},
+	}
+	for _, tc := range []struct {
+		name     string
+		iss, aud any
+		accepted bool
+	}{
+		{"string", "trusted", "api", true},
+		{"typed array", "trusted", []string{"other", "reports"}, true},
+		{"JSON array", "trusted", []any{"other", "api"}, true},
+		{"wrong issuer", "untrusted", "api", false},
+		{"non-string issuer", []string{"trusted"}, "api", false},
+		{"missing issuer", nil, "api", false},
+		{"wrong audience", "trusted", "other", false},
+		{"wrong audience array", "trusted", []string{"other", "unlisted"}, false},
+		{"malformed audience array", "trusted", []any{"api", 1}, false},
+		{"missing audience", "trusted", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[string]any{}
+			if tc.iss != nil {
+				claims["iss"] = tc.iss
+			}
+			if tc.aud != nil {
+				claims["aud"] = tc.aud
+			}
+			for _, refresh := range []bool{false, true} {
+				_, err := ValidatePayload(claims, Header{}, cfg, now, refresh)
+				if (tc.accepted && err != nil) || (!tc.accepted && !errors.Is(err, ErrTokenInvalid)) {
+					t.Fatalf("refresh=%t accepted=%t: %v", refresh, tc.accepted, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRefreshPreservesAudienceWithResetClaims(t *testing.T) {
+	ctx := t.Context()
+	cfg := DefaultConfig()
+	cfg.Keys = testKeys(t)
+	cfg.DefaultIssuer = "unlisted"
+	cfg.AllowedIssuers = []string{"issuer"}
+	cfg.AllowedAudiences = []string{"api", "reports"}
+	manager, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AllowedIssuers[0], cfg.AllowedAudiences[0] = "changed", "changed"
+	for _, tc := range []struct {
+		name string
+		opts []RefreshOption
+		want any
+	}{
+		{"preserve", nil, []any{"api", "existing"}},
+		{"override", []RefreshOption{WithRefreshClaims(map[string]any{"aud": "reports"})}, "reports"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issued, err := manager.Issue(ctx, testSubject("1"),
+				WithIssuer("issuer"), WithIssueClaims(map[string]any{"aud": []string{"api", "existing"}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, invalid := range []struct {
+				option RefreshOption
+				want   error
+			}{
+				{WithRefreshClaims(map[string]any{"aud": "other"}), ErrTokenInvalid},
+				{WithRefreshIssuer("other"), ErrTokenInvalid},
+				{WithRefreshClaims(map[string]any{"exp": 0}), ErrTokenExpired},
+			} {
+				if replacement, err := manager.Refresh(ctx, issued.Raw(), invalid.option); !errors.Is(err, invalid.want) || replacement.Raw() != "" {
+					t.Fatalf("refresh accepted an unusable replacement: %v", err)
+				}
+			}
+			replacement, err := manager.Refresh(ctx, issued.Raw(), append([]RefreshOption{WithResetClaims()}, tc.opts...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := manager.Decode(ctx, replacement.Raw())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !payload.MatchesStrict(map[string]any{"iss": "issuer", "aud": tc.want}) {
+				t.Fatal("refresh did not preserve the issuer and expected audience")
+			}
+		})
+	}
+}
+
+func TestRefreshForceForeverOverridesGrace(t *testing.T) {
+	ctx := t.Context()
+	cfg := DefaultConfig()
+	cfg.Keys = testKeys(t)
+	cfg.Clock = func() time.Time { return time.Unix(1000, 0) }
+	cfg.BlacklistGracePeriod = 30 * time.Second
+	manager, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issued, err := manager.Issue(ctx, testSubject("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Refresh(ctx, issued.Raw()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Decode(ctx, issued.Raw()); err != nil {
+		t.Fatalf("ordinary refresh did not permit grace: %v", err)
+	}
+	if _, err := manager.Refresh(ctx, issued.Raw(), WithForceForever()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Decode(ctx, issued.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+		t.Fatalf("forced refresh did not end grace immediately: %v", err)
+	}
+}
+
+func TestZeroGraceBlocksAcrossSkewedWorkers(t *testing.T) {
+	ctx := t.Context()
+	serverClock := func() time.Time { return time.Unix(1000, 0) }
+	cfg := DefaultConfig()
+	cfg.Keys = testKeys(t)
+	cfg.Storage = NewMemoryStorage(serverClock)
+	cfg.Clock = serverClock
+	writer, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Clock = func() time.Time { return time.Unix(999, 0) }
+	reader, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := reader.Issue(ctx, testSubject("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Invalidate(ctx, issued.Raw(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Decode(ctx, issued.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+		t.Fatalf("lagging reader accepted a revoked token: %v", err)
 	}
 }

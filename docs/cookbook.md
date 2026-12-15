@@ -68,8 +68,8 @@ func registerAuthRoutes(routes *routing.Router, guard *laraveljwt.Guard[account]
 **How it works and pitfalls:**
 
 - `guard.Logout(r, true)` revokes the token immediately and permanently (`forceForever = true`), bypassing any configured grace period.
-- `RefreshToken` runs before the handler, atomically blacklists the old token, and writes the new bearer token into the response `Authorization` header along with `Cache-Control: no-store`.
-- When `ResetClaims` is `true`, only `sub`, `iat`, `prv` (when subject locking is enabled), and configured `PersistentClaims` carry over to the refreshed token.
+- `RefreshToken` verifies the old token before the handler. On a successful 2xx response without a cause, it atomically blacklists the old token and writes the new bearer token into the response `Authorization` header with `Cache-Control: no-store`.
+- When `ResetClaims` is `true`, `sub`, `iat` (unless `RefreshIAT` is enabled), `aud`, `prv` (when subject locking is enabled), and configured `PersistentClaims` carry over to the refreshed token.
 
 ## 2. Asymmetric ES256 signing with `kid` key rotation
 
@@ -172,7 +172,7 @@ routes.Get("/account/settings", func(r *web.Request) *web.Response {
 **How it works and pitfalls:**
 
 - On `Check`, guests proceed without a user attached to context; check `laraveljwt.PayloadFrom(r)` before calling `auth.User[account](r)` on stateless routes without `auth.Session`.
-- `AuthenticateAndRenew` authenticates the request first, runs the handler, then refreshes the token and attaches `Authorization: Bearer <new-token>` on the response.
+- `AuthenticateAndRenew` authenticates the request first, runs the handler, then refreshes the token and attaches `Authorization: Bearer <new-token>` on successful 2xx responses without a cause.
 
 ## 5. Framework-free JWT core in a Go service
 

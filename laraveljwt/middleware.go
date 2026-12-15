@@ -2,6 +2,7 @@ package laraveljwt
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
@@ -53,8 +54,21 @@ type Check[U auth.Authenticatable] struct {
 // Handle attaches a JWT user when authentication succeeds, like PHP's Check::handle.
 // Guests continue through the handler.
 func (m Check[U]) Handle(r *web.Request, next web.Next) *web.Response {
-	r, _, _ = authenticate(r, m.Guard)
-	return next(r)
+	r, _, err := authenticate(r, m.Guard)
+	switch {
+	case err == nil:
+		return next(r)
+	case errors.Is(err, jwtauth.ErrStorage), errors.Is(err, jwtauth.ErrInvalidConfig):
+		return web.Fail(err)
+	case errors.Is(err, jwtauth.ErrTokenAbsent), errors.Is(err, jwtauth.ErrTokenInvalid),
+		errors.Is(err, jwtauth.ErrTokenExpired), errors.Is(err, jwtauth.ErrTokenBlacklisted),
+		errors.Is(err, jwtauth.ErrUserNotDefined):
+		ctx := auth.WithUser[U](r.Context(), nil)
+		ctx = context.WithValue(ctx, credentialsKey{}, credentials{})
+		return next(r.WithContext(ctx))
+	default:
+		return web.Fail(err)
+	}
 }
 
 // RefreshToken implements PHP's jwt.refresh middleware.
@@ -73,6 +87,13 @@ func (m RefreshToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(unauthorized())
 	}
+	if err := svc.manager.VerifyRefreshable(r, token.Raw()); err != nil {
+		return web.Fail(unauthorized())
+	}
+	response := next(r)
+	if !canRenew(response) {
+		return response
+	}
 	var opts []jwtauth.RefreshOption
 	if m.ForceForever {
 		opts = append(opts, jwtauth.WithForceForever())
@@ -84,7 +105,7 @@ func (m RefreshToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(unauthorized())
 	}
-	return sendToken(next(r), replacement)
+	return sendToken(response, replacement)
 }
 
 // AuthenticateAndRenew implements PHP's jwt.renew middleware.
@@ -102,22 +123,28 @@ func (m AuthenticateAndRenew[U]) Handle(r *web.Request, next web.Next) *web.Resp
 		return web.Fail(unauthorized())
 	}
 	response := next(r)
-	replacement, err := refresh(r, serviceFrom(r), token)
+	if !canRenew(response) {
+		return response
+	}
+	svc := serviceFrom(r)
+	guard := m.Guard
+	if guard == nil {
+		guard = NewGuard[U]()
+	}
+	replacement, err := guard.refreshToken(r, svc, token)
 	if err != nil {
 		return web.Fail(unauthorized())
 	}
 	return sendToken(response, replacement)
 }
 
+func canRenew(response *web.Response) bool {
+	return response != nil && response.Status >= 200 && response.Status < 300 && response.Cause() == nil
+}
+
 func sendToken(response *web.Response, token jwtauth.Token) *web.Response {
-	if response == nil {
-		return nil
-	}
 	if response.Header == nil {
 		response.Header = make(http.Header)
 	}
-	if response.Header.Get("Cache-Control") == "" {
-		response.WithHeader("Cache-Control", "no-store")
-	}
-	return response.WithHeader("Authorization", "Bearer "+token.Raw())
+	return response.WithHeader("Cache-Control", "no-store").WithHeader("Authorization", "Bearer "+token.Raw())
 }

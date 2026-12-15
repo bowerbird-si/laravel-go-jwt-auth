@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -83,6 +84,15 @@ func (Token) GoString() string { return redacted }
 
 // LogValue returns a redacted log value.
 func (Token) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// Format writes a redacted representation for fmt.
+func (v Token) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
+// MarshalText encodes the redaction marker.
+func (Token) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON encodes the redaction marker as a JSON string.
+func (Token) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
 
 // Header holds the protected JWS headers exposed by the JWT provider.
 type Header struct {

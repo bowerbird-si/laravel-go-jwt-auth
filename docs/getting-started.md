@@ -21,6 +21,8 @@ Add `laraveljwt.New()` to your application packages so the `jwt:secret` and `jwt
 go run . jwt:secret
 ```
 
+Both key generation commands run before keys are configured. While the app has no keys, JWT middleware rejects requests and `laraveljwt.From(ctx)` returns `nil`. Malformed settings or supplied keys still fail startup.
+
 This writes a 64-character random `JWT_SECRET` and `JWT_ALGO=HS256` to `.env`. Pass `--show` to print a secret without modifying `.env`, or `--force` to replace an existing secret.
 
 For asymmetric signing (`RS256`/`RS384`/`RS512`, `ES256`/`ES384`/`ES512`, or `EdDSA`), generate a PEM keypair:

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,11 +32,11 @@ type SubjectModel interface {
 // Guard is a stateless, typed equivalent of PHP's JWTGuard and JWTAuth.
 // The zero value uses the default Laravel model provider.
 type Guard[U auth.Authenticatable] struct {
-	users       auth.Users[U]
-	username    string
-	model       string
-	ttl         jwtauth.IssueOption
-	strictModel bool
+	users            auth.Users[U]
+	username         string
+	model            string
+	ttl              jwtauth.IssueOption
+	allowLegacyModel bool
 }
 
 // GuardOption configures a JWTGuard.
@@ -74,9 +75,11 @@ func WithTTL[U auth.Authenticatable](ttl *time.Duration) GuardOption[U] {
 	return func(g *Guard[U]) { g.ttl = option }
 }
 
-// WithStrictSubjectLock requires a matching prv claim when jwt.lock_subject is enabled.
+// WithStrictSubjectLock controls whether JWT::checkSubjectModel requires a prv
+// claim when jwt.lock_subject is enabled. Pass false to accept legacy tokens
+// without prv. A supplied prv must still match.
 func WithStrictSubjectLock[U auth.Authenticatable](strict bool) GuardOption[U] {
-	return func(g *Guard[U]) { g.strictModel = strict }
+	return func(g *Guard[U]) { g.allowLegacyModel = !strict }
 }
 
 func (g *Guard[U]) provider() auth.Users[U] {
@@ -117,6 +120,9 @@ func (g *Guard[U]) Attempt(r *web.Request, login, password string, opts ...jwtau
 // Validate returns the user whose credentials match, like JWTGuard::validate.
 // A credential mismatch returns nil, nil.
 func (g *Guard[U]) Validate(r *web.Request, login, password string) (*U, error) {
+	if svc := serviceFrom(r); svc.manager == nil {
+		return nil, svc.initErr
+	}
 	user, err := auth.Found(g.provider().FindForLogin(r, login))
 	if err != nil {
 		return nil, err
@@ -148,10 +154,13 @@ func (g *Guard[U]) Login(r *web.Request, user *U, opts ...jwtauth.IssueOption) (
 // FromUser issues a token for the given user, like JWT::fromUser. HTTP
 // requests supply the fallback issuer, otherwise the application URL is used.
 func (g *Guard[U]) FromUser(ctx context.Context, user *U, opts ...jwtauth.IssueOption) (jwtauth.Token, error) {
+	svc := serviceFrom(ctx)
+	if svc.manager == nil {
+		return jwtauth.Token{}, svc.initErr
+	}
 	if user == nil || (*user).AuthIdentifier() == "" {
 		return jwtauth.Token{}, jwtauth.ErrUserNotDefined
 	}
-	svc := serviceFrom(ctx)
 	var defaults []jwtauth.IssueOption
 	if r, ok := ctx.(*web.Request); ok && svc.config.Issuer == "" {
 		defaults = append(defaults, jwtauth.WithIssuer(requestIssuer(r)))
@@ -203,7 +212,7 @@ func (g *Guard[U]) decode(r *web.Request) (*jwtauth.Payload, jwtauth.Token, erro
 	}
 	var opts []jwtauth.DecodeOption
 	if svc.config.LockSubject {
-		if g.strictModel {
+		if !g.allowLegacyModel {
 			opts = append(opts, jwtauth.WithRequiredSubjectModel(g.modelName()))
 		} else {
 			opts = append(opts, jwtauth.WithSubjectModel(g.modelName()))
@@ -271,6 +280,9 @@ func (g *Guard[U]) ParseToken(r *web.Request) (jwtauth.Token, error) {
 }
 
 func parseToken(r *web.Request, svc *service) (jwtauth.Token, error) {
+	if svc.manager == nil {
+		return jwtauth.Token{}, svc.initErr
+	}
 	raw, err := svc.parser.Parse(r)
 	if err != nil {
 		return jwtauth.Token{}, err
@@ -285,11 +297,23 @@ func (g *Guard[U]) Refresh(r *web.Request, opts ...jwtauth.RefreshOption) (jwtau
 	if err != nil {
 		return jwtauth.Token{}, err
 	}
+	return g.refreshToken(r, svc, token, opts...)
+}
+
+func (g *Guard[U]) refreshToken(r *web.Request, svc *service, token jwtauth.Token, opts ...jwtauth.RefreshOption) (jwtauth.Token, error) {
+	if svc.config.LockSubject {
+		opts = slices.Clip(opts)
+		if g.allowLegacyModel {
+			opts = append(opts, jwtauth.WithRefreshSubjectModel(g.modelName()))
+		} else {
+			opts = append(opts, jwtauth.WithRequiredRefreshSubjectModel(g.modelName()))
+		}
+	}
 	return refresh(r, svc, token, opts...)
 }
 
 func refresh(r *web.Request, svc *service, token jwtauth.Token, opts ...jwtauth.RefreshOption) (jwtauth.Token, error) {
-	if svc.config.Issuer == "" {
+	if svc.config.Issuer == "" && len(svc.config.AllowedIssuers) == 0 {
 		issuer := requestIssuer(r, token.Raw())
 		opts = append([]jwtauth.RefreshOption{jwtauth.WithRefreshIssuer(issuer)}, opts...)
 	}
@@ -309,56 +333,25 @@ func requestIssuer(r *web.Request, tokens ...string) string {
 		return value
 	}
 	parts := strings.Split(r.URL.EscapedPath(), "/")
-	pathChanged := false
 	for i, part := range parts {
-		decoded, err := url.PathUnescape(part)
-		if err == nil {
+		if decoded, err := url.PathUnescape(part); err == nil {
 			if safe := scrub(decoded); safe != decoded {
 				parts[i] = url.PathEscape(safe)
-				pathChanged = true
 			}
 		}
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	queryChanged := err != nil
-	for key, values := range query {
-		safeKey := scrub(key)
-		if safeKey != key {
-			delete(query, key)
-			queryChanged = true
-			continue
-		}
-		for i, value := range values {
-			if safe := scrub(value); safe != value {
-				values[i] = safe
-				queryChanged = true
-			}
-		}
-	}
-	if !pathChanged && !queryChanged {
-		return r.FullURL()
-	}
-	issuer := r.Root() + strings.Join(parts, "/")
-	rawQuery := r.URL.RawQuery
-	if queryChanged {
-		rawQuery = query.Encode()
-	}
-	if rawQuery != "" {
-		issuer += "?" + rawQuery
-	}
-	return issuer
+	return r.Root() + strings.Join(parts, "/")
 }
 
 func looksLikeJWT(value string) bool {
 	// A Go URL can contain ordinary dotted names. Check the header prefix
 	// before redacting a potential compact JWT.
-	if jwtauth.ValidateTokenStructure(value, len(value)) != nil {
+	if jwtauth.ValidateTokenStructure(value, jwtauth.DefaultMaxTokenBytes) != nil {
 		return false
 	}
 	header, _, _ := strings.Cut(value, ".")
-	encoded := header[:min(len(header), 128)]
-	prefix, _ := base64.RawURLEncoding.DecodeString(encoded)
-	return bytes.HasPrefix(bytes.TrimSpace(prefix), []byte("{"))
+	decoded, err := base64.RawURLEncoding.DecodeString(header)
+	return err == nil && bytes.HasPrefix(bytes.TrimSpace(decoded), []byte("{"))
 }
 
 // Invalidate revokes the request's token, like JWTGuard::invalidate.
@@ -367,6 +360,12 @@ func (g *Guard[U]) Invalidate(r *web.Request, forceForever bool) error {
 	token, err := parseToken(r, svc)
 	if err != nil {
 		return err
+	}
+	if svc.config.LockSubject {
+		if g.allowLegacyModel {
+			return svc.manager.Invalidate(r, token.Raw(), forceForever, jwtauth.WithInvalidateSubjectModel(g.modelName()))
+		}
+		return svc.manager.Invalidate(r, token.Raw(), forceForever, jwtauth.WithRequiredInvalidateSubjectModel(g.modelName()))
 	}
 	return svc.manager.Invalidate(r, token.Raw(), forceForever)
 }
@@ -389,6 +388,9 @@ func (g *Guard[U]) Once(r *web.Request, login, password string) (*U, error) {
 
 // OnceUsingID loads a user without issuing a JWT, like JWTGuard::onceUsingId.
 func (g *Guard[U]) OnceUsingID(ctx context.Context, id string) (*U, error) {
+	if svc := serviceFrom(ctx); svc.manager == nil {
+		return nil, svc.initErr
+	}
 	return auth.Found(g.provider().Find(ctx, id))
 }
 
@@ -399,11 +401,5 @@ func (g *Guard[U]) ByID(ctx context.Context, id string) (*U, error) {
 
 // Via installs this JWTGuard as a custom Laravel for Go request guard.
 func (g *Guard[U]) Via() web.Middleware {
-	return auth.Via(func(r *web.Request) (*U, error) {
-		user, _, _, err := g.Authenticate(r)
-		if err != nil {
-			return nil, unauthorized()
-		}
-		return user, nil
-	})
+	return Authenticate[U]{Guard: g}
 }

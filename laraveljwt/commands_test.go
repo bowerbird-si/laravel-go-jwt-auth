@@ -10,12 +10,15 @@ import (
 	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
 	jwt "github.com/bowerbird-si/laravel-go-jwt-auth/laraveljwt"
 	"github.com/joho/godotenv"
+	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func TestSecretCommand(t *testing.T) {
 	opts := baseOptions(t, jwt.New())
-	c := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	c := laraveltest.New(t, opts)
 	path := filepath.Join(t.TempDir(), ".env")
 	result := c.CommandArgs([]string{"jwt:secret", "--show", "--env", path}).AssertSuccessful()
 	if len(strings.TrimSpace(result.Stdout)) != 64 {
@@ -44,7 +47,7 @@ func TestSecretCommand(t *testing.T) {
 
 func TestGenerateCertsCommand(t *testing.T) {
 	opts := baseOptions(t, jwt.New())
-	c := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	c := laraveltest.New(t, opts)
 	for _, tc := range []struct{ family, sha, algorithm string }{
 		{"rsa", "384", "RS384"}, {"ec", "256", "ES256"}, {"ed25519", "512", "EdDSA"},
 	} {
@@ -120,4 +123,30 @@ func mode(t *testing.T, path string, want os.FileMode) {
 	if err != nil || info.Mode().Perm() != want {
 		t.Fatalf("file mode differs from %04o", want)
 	}
+}
+
+func TestUnconfiguredJWTServiceFailsClosed(t *testing.T) {
+	opts := baseOptions(t, jwt.New())
+	guard := jwt.NewGuard[account]()
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		unreachable := func(*web.Request) *web.Response {
+			t.Error("JWT middleware called the handler without keys")
+			return web.Text("unexpected")
+		}
+		route.Get("/authenticate", unreachable).Middleware(jwt.Authenticate[account]{})
+		route.Get("/check", unreachable).Middleware(jwt.Check[account]{})
+		route.Get("/refresh", unreachable).Middleware(jwt.RefreshToken{})
+		route.Get("/renew", unreachable).Middleware(jwt.AuthenticateAndRenew[account]{})
+	}
+	app := laraveltest.New(t, opts)
+	if jwt.From(app.Context()) != nil {
+		t.Fatal("unconfigured registration installed a manager")
+	}
+	if _, err := guard.FromUser(app.Context(), &account{}); !errors.Is(err, jwtauth.ErrInvalidConfig) {
+		t.Fatalf("unconfigured issuance returned %v", err)
+	}
+	for _, path := range []string{"/authenticate", "/refresh", "/renew"} {
+		app.Get(path).AssertStatus(401)
+	}
+	app.Get("/check").AssertStatus(500)
 }

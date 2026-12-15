@@ -167,3 +167,34 @@ func TestGraceAndConcurrentRefresh(t *testing.T) {
 		t.Fatal("one token was refreshed more or less than once")
 	}
 }
+
+func TestCacheStorageRejectsFailover(t *testing.T) {
+	ctx := t.Context()
+	failover := cache.NewFailoverStore(cache.NewMemoryStore(), cache.NewMemoryStore())
+	storage := jwt.NewCacheStorage(jwt.WithCache(cache.New(failover, "")))
+	if _, _, err := storage.Get(ctx, "one"); !errors.Is(err, jwtauth.ErrStorage) {
+		t.Fatalf("failover read returned %v", err)
+	}
+	if _, _, err := storage.AddIfAbsent(ctx, "one", jwtauth.BlacklistEntry{Immediate: true}, time.Minute); !errors.Is(err, jwtauth.ErrStorage) {
+		t.Fatalf("failover insertion returned %v", err)
+	}
+}
+
+func TestCacheStorageImmediateWireCompatibility(t *testing.T) {
+	ctx := t.Context()
+	backend := cache.NewMemoryStore()
+	storage := jwt.NewCacheStorage(jwt.WithCache(cache.New(backend, "")), jwt.WithCachePrefix("test:"))
+	entry := jwtauth.BlacklistEntry{Immediate: true, ValidUntil: 1000}
+	if added, _, err := storage.AddIfAbsent(ctx, "new", entry, time.Minute); err != nil || !added {
+		t.Fatalf("could not write immediate revocation: %v", err)
+	}
+	if read, found, err := storage.Get(ctx, "new"); err != nil || !found || read != entry {
+		t.Fatalf("immediate revocation did not round-trip: %+v, %v", read, err)
+	}
+	if err := backend.Put(ctx, "test:legacy", []byte(`{"forever":false,"valid_until":1000}`), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if read, found, err := storage.Get(ctx, "legacy"); err != nil || !found || read.Immediate || read.ValidUntil != 1000 {
+		t.Fatalf("legacy revocation did not round-trip: %+v, %v", read, err)
+	}
+}

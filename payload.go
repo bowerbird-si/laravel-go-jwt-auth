@@ -3,6 +3,7 @@ package jwtauth
 import (
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"reflect"
@@ -71,7 +72,11 @@ func (p *Payload) NotBefore() (int64, bool) { return p.GetInt64("nbf") }
 
 // Audience returns the audience strings from Payload::getAudience.
 func (p *Payload) Audience() ([]string, bool) {
-	switch aud := p.claims["aud"].(type) {
+	return audience(p.claims["aud"])
+}
+
+func audience(value any) ([]string, bool) {
+	switch aud := value.(type) {
 	case string:
 		return []string{aud}, true
 	case []string:
@@ -240,3 +245,12 @@ func (p Payload) GoString() string { return p.String() }
 
 // LogValue summarizes a payload without exposing any claim values.
 func (p Payload) LogValue() slog.Value { return slog.StringValue(p.String()) }
+
+// Format writes a redacted representation for fmt.
+func (v Payload) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
+// MarshalText encodes the redaction marker.
+func (Payload) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON encodes the redaction marker as a JSON string.
+func (Payload) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }

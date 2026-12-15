@@ -12,6 +12,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"unicode"
@@ -42,6 +44,9 @@ func (Secret) GoString() string { return redacted }
 // LogValue returns a redacted log value.
 func (Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
 
+// Format writes a redacted representation for fmt.
+func (v Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
 // MarshalText encodes the redaction marker.
 func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
@@ -69,6 +74,15 @@ func (KeySet) GoString() string { return redacted }
 
 // LogValue returns a redacted log value.
 func (KeySet) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// Format writes a redacted representation for fmt.
+func (v KeySet) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
+// MarshalText encodes the redaction marker.
+func (KeySet) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON encodes the redaction marker as a JSON string.
+func (KeySet) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
 
 // KeySetOption configures signing or verification key IDs.
 type KeySetOption func(*KeySet) error

@@ -3,6 +3,9 @@ package laraveljwt_test
 import (
 	"bytes"
 	"context"
+	"encoding"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -201,7 +205,7 @@ func TestGuardAndMiddleware(t *testing.T) {
 		t.Fatal("FromUser accepted a nil user")
 	}
 
-	login := c.Get("/login").AssertOK().Body
+	login := c.Get("/login?private=issuer-query-marker").AssertOK().Body
 	payload, err := jwt.From(ctx).Decode(ctx, login)
 	if err != nil {
 		t.Fatal(err)
@@ -446,4 +450,455 @@ func TestExpiredAndMismatchedToken(t *testing.T) {
 	seconds.Store(121)
 	c.WithHeader("Authorization", "Bearer "+next).Get("/refresh").
 		AssertStatus(401).AssertHeader("WWW-Authenticate", "jwt-auth")
+}
+
+func TestRenewalRequiresSuccessfulResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		middleware web.Middleware
+	}{
+		{"refresh", jwt.RefreshToken{}},
+		{"renew", jwt.AuthenticateAndRenew[account]{Guard: jwt.NewGuard(jwt.WithUsers[account](&accountStore{user: &account{}}))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t, jwt.New())
+			var calls atomic.Int64
+			opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+				route.Get("/ok", func(*web.Request) *web.Response {
+					calls.Add(1)
+					return web.Text("ok").WithHeader("Cache-Control", "public, max-age=300")
+				}).Middleware(tc.middleware)
+				route.Get("/denied", func(*web.Request) *web.Response {
+					return web.Abort(http.StatusForbidden)
+				}).Middleware(tc.middleware)
+				route.Get("/failure", func(*web.Request) *web.Response {
+					return web.Fail(errors.New("handler failure"))
+				}).Middleware(tc.middleware)
+				route.Get("/panic", func(*web.Request) *web.Response {
+					panic("handler panic")
+				}).Middleware(tc.middleware)
+			}
+			app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+			ctx := app.Context()
+			manager := jwt.From(ctx)
+			token, err := jwt.NewGuard[account]().FromUser(ctx, &account{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.Get("/ok").AssertStatus(401)
+			if calls.Load() != 0 {
+				t.Fatal("handler ran before verifying the credential")
+			}
+			authed := app.WithToken(token.Raw())
+			for _, rejected := range []struct {
+				path   string
+				status int
+			}{{"/denied", 403}, {"/failure", 500}, {"/panic", 500}} {
+				t.Run(rejected.path, func(t *testing.T) {
+					res := authed.Get(rejected.path).AssertStatus(rejected.status)
+					if res.Header.Get("Authorization") != "" {
+						t.Fatal("error response emitted a replacement token")
+					}
+					if _, err := manager.Decode(ctx, token.Raw()); err != nil {
+						t.Fatalf("error response revoked the old token: %v", err)
+					}
+				})
+			}
+			res := authed.Get("/ok").AssertOK().AssertHeader("Cache-Control", "no-store")
+			bearer, ok := strings.CutPrefix(res.Header.Get("Authorization"), "Bearer ")
+			if !ok || bearer == token.Raw() {
+				t.Fatal("successful response did not rotate token")
+			}
+			if _, err := manager.Decode(ctx, bearer); err != nil {
+				t.Fatalf("replacement was unusable: %v", err)
+			}
+			if _, err := manager.Decode(ctx, token.Raw()); !errors.Is(err, jwtauth.ErrTokenBlacklisted) {
+				t.Fatalf("old token was not revoked: %v", err)
+			}
+			authed.Get("/ok").AssertStatus(401)
+			if calls.Load() != 1 {
+				t.Fatal("handler ran with an already consumed token")
+			}
+		})
+	}
+}
+
+func TestTypedGuardSubjectPolicy(t *testing.T) {
+	store := &accountStore{user: &account{}}
+	strict := jwt.NewGuard(jwt.WithUsers[account](store))
+	legacy := jwt.NewGuard(jwt.WithUsers[account](store), jwt.WithStrictSubjectLock[account](false))
+	other := jwt.NewGuard(jwt.WithSubjectModelName[account]("Other"))
+	opts := baseOptions(t, jwt.New())
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		for _, tc := range []struct {
+			path  string
+			guard *jwt.Guard[account]
+		}{{"/strict", strict}, {"/legacy", legacy}} {
+			route.Get(tc.path+"/authenticate", func(r *web.Request) *web.Response {
+				_, _, _, err := tc.guard.Authenticate(r)
+				return subjectResult(t, err)
+			})
+			route.Get(tc.path+"/refresh", func(r *web.Request) *web.Response {
+				_, err := tc.guard.Refresh(r)
+				return subjectResult(t, err)
+			})
+			route.Get(tc.path+"/invalidate", func(r *web.Request) *web.Response {
+				return subjectResult(t, tc.guard.Invalidate(r, true))
+			})
+		}
+	}
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	ctx := app.Context()
+	manager := jwt.From(ctx)
+	token, err := strict.FromUser(ctx, store.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := manager.Decode(ctx, token.Raw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := payload.Claims()
+	delete(claims, "prv")
+	unlocked, err := manager.Encode(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatched, err := other.FromUser(ctx, store.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/authenticate", "/refresh", "/invalidate"} {
+		app.WithToken(unlocked.Raw()).Get("/strict" + path).AssertStatus(401)
+		app.WithToken(mismatched.Raw()).Get("/strict" + path).AssertStatus(401)
+		app.WithToken(mismatched.Raw()).Get("/legacy" + path).AssertStatus(401)
+	}
+	app.WithToken(unlocked.Raw()).Get("/legacy/authenticate").AssertOK()
+	app.WithToken(unlocked.Raw()).Get("/legacy/refresh").AssertOK()
+}
+
+func subjectResult(t *testing.T, err error) *web.Response {
+	t.Helper()
+	switch {
+	case err == nil:
+		return web.Text("ok")
+	case errors.Is(err, jwtauth.ErrSubjectMismatch):
+		return web.Abort(401)
+	default:
+		t.Errorf("unexpected guard error: %v", err)
+		return web.Fail(err)
+	}
+}
+
+func TestLogoutRevokesExpiredRefreshableToken(t *testing.T) {
+	for _, limit := range []struct {
+		name string
+		ttl  *time.Duration
+	}{{"finite", jwtauth.Minutes(60)}, {"unlimited", nil}} {
+		t.Run(limit.name, func(t *testing.T) {
+			var clock atomic.Int64
+			clock.Store(1000)
+			guard := jwt.NewGuard[account]()
+			opts := baseOptions(t, jwt.New(func(cfg *jwt.Config) {
+				cfg.Clock = func() time.Time { return time.Unix(clock.Load(), 0) }
+				cfg.TTL, cfg.RefreshTTL = jwtauth.Minutes(1), limit.ttl
+			}))
+			opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+				route.Get("/logout", func(r *web.Request) *web.Response {
+					if err := guard.Logout(r, false); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}
+			app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+			ctx := app.Context()
+			manager := jwt.From(ctx)
+			token, err := guard.FromUser(ctx, &account{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock.Store(1061)
+			if _, err := manager.Decode(ctx, token.Raw()); !errors.Is(err, jwtauth.ErrTokenExpired) {
+				t.Fatalf("access token was not expired: %v", err)
+			}
+			if err := manager.VerifyRefreshable(ctx, token.Raw()); err != nil {
+				t.Fatalf("token was not refreshable before logout: %v", err)
+			}
+			app.WithToken(token.Raw()).Get("/logout").AssertStatus(204)
+			if _, err := manager.Refresh(ctx, token.Raw()); !errors.Is(err, jwtauth.ErrTokenBlacklisted) {
+				t.Fatalf("logout did not revoke the expired token: %v", err)
+			}
+		})
+	}
+}
+
+func TestStackedJWTGuards(t *testing.T) {
+	store := &accountStore{user: &account{}}
+	guard := jwt.NewGuard(jwt.WithUsers[account](store))
+	storage := &outageStorage{Storage: jwtauth.NewMemoryStorage()}
+	opts := baseOptions(t, jwt.New(func(cfg *jwt.Config) { cfg.Storage = storage }))
+	stripToken := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Header.Del("Authorization")
+		return next(r)
+	})
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		route.Get("/optional", func(r *web.Request) *web.Response {
+			_, hasPayload := jwt.PayloadFrom(r)
+			_, hasToken := jwt.TokenFrom(r)
+			if auth.Check(r) || auth.User[account](r) != nil || hasPayload || hasToken {
+				t.Error("optional authentication leaked an earlier identity")
+			}
+			return web.Text("guest")
+		}).Middleware(jwt.Authenticate[account]{Guard: guard}, stripToken, jwt.Check[account]{Guard: guard})
+		unreachable := func(*web.Request) *web.Response {
+			t.Error("guard allowed the request to reach the handler")
+			return web.Text("unexpected")
+		}
+		route.Get("/via", unreachable).Middleware(guard.Via())
+		route.Get("/authenticate", unreachable).Middleware(jwt.Authenticate[account]{Guard: guard})
+		route.Get("/outage", unreachable).Middleware(jwt.Check[account]{Guard: guard})
+		failing := jwt.NewGuard(jwt.WithUsers[account](failingAccountStore{store}))
+		route.Get("/provider-fail", unreachable).Middleware(jwt.Check[account]{Guard: failing})
+	}
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	token, err := guard.FromUser(app.Context(), store.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.WithToken(token.Raw()).Get("/optional").AssertOK().AssertSee("guest")
+	acting := app.WithContext(func(ctx context.Context) context.Context { return auth.WithUser(ctx, store.user) })
+	acting.Get("/via").AssertStatus(401)
+	acting.Get("/authenticate").AssertStatus(401)
+	acting.WithToken(token.Raw()).Get("/provider-fail").AssertStatus(500)
+	storage.down.Store(true)
+	acting.WithToken(token.Raw()).Get("/outage").AssertStatus(500)
+	app.AssertReported(jwtauth.ErrStorage)
+}
+
+type outageStorage struct {
+	jwtauth.Storage
+	down atomic.Bool
+}
+
+func (s *outageStorage) Get(ctx context.Context, key string) (jwtauth.BlacklistEntry, bool, error) {
+	if s.down.Load() {
+		return jwtauth.BlacklistEntry{}, false, jwtauth.ErrStorage
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+type failingAccountStore struct{ *accountStore }
+
+func (failingAccountStore) Find(context.Context, string) (*account, error) {
+	return nil, errors.New("user store unavailable")
+}
+
+func TestJWTClaimPolicyEnvironment(t *testing.T) {
+	app := laraveltest.New(t, baseOptions(t, jwt.New()), laraveltest.Env(map[string]string{
+		"JWT_SECRET": secret(t), "JWT_ISSUER": "issuer",
+		"JWT_ALLOWED_ISSUERS": "issuer, other-issuer", "JWT_ALLOWED_AUDIENCES": "api, reports",
+	}))
+	ctx := app.Context()
+	cfg := jwt.ConfigFrom(ctx)
+	if !slices.Equal(cfg.AllowedIssuers, []string{"issuer", "other-issuer"}) ||
+		!slices.Equal(cfg.AllowedAudiences, []string{"api", "reports"}) {
+		t.Fatal("issuer or audience policy was not loaded from the environment")
+	}
+	cfg.AllowedAudiences[0], cfg.AllowedIssuers[0] = "changed", "changed"
+	guard := jwt.NewGuard[account]()
+	if _, err := guard.FromUser(ctx, &account{}, jwtauth.WithIssueClaims(map[string]any{"aud": "api"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := guard.FromUser(ctx, &account{}); !errors.Is(err, jwtauth.ErrTokenInvalid) {
+		t.Fatalf("issuance without audience returned %v", err)
+	}
+}
+
+func TestJWTRequiredClaimsEnvironment(t *testing.T) {
+	app := laraveltest.New(t, baseOptions(t, jwt.New()), laraveltest.Env(map[string]string{
+		"JWT_SECRET": secret(t), "JWT_REQUIRED_CLAIMS": "sub,jti",
+	}))
+	ctx := app.Context()
+	manager := jwt.From(ctx)
+	for _, tc := range []struct {
+		claims map[string]any
+		want   error
+	}{
+		{map[string]any{"sub": "42", "jti": "test-token"}, nil},
+		{map[string]any{"jti": "test-token"}, jwtauth.ErrTokenInvalid},
+	} {
+		token, err := manager.Encode(tc.claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.Decode(ctx, token.Raw()); !errors.Is(err, tc.want) {
+			t.Fatalf("configured required claims returned %v, want %v", err, tc.want)
+		}
+	}
+}
+
+func TestRelativePEMUsesApplicationBasePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	root := t.TempDir()
+	private, _, err := jwtauth.GenerateKeyPair(jwtauth.EdDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs := filepath.Join(root, "certs")
+	if err := os.Mkdir(certs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certs, "key.pem"), private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := baseOptions(t, jwt.New())
+	opts.Config.App.BasePath = root
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{
+		"JWT_ALGO": "EdDSA", "JWT_PRIVATE_KEY": "file://certs/key.pem",
+	}))
+	ctx := app.Context()
+	token, err := jwt.NewGuard[account]().FromUser(ctx, &account{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jwt.From(ctx).Decode(ctx, token.Raw()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidStartupConfigurations(t *testing.T) {
+	for _, name := range []string{"JWT_ALLOWED_ISSUERS", "JWT_ALLOWED_AUDIENCES"} {
+		opts := baseOptions(t, jwt.New())
+		opts.Env = config.NewEnv(map[string]string{name: ","})
+		if _, err := laravel.New(opts); !errors.Is(err, jwtauth.ErrInvalidConfig) {
+			t.Fatalf("malformed %s without keys returned %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		configure func(*jwt.Config)
+	}{
+		{"nil storage", func(cfg *jwt.Config) {
+			var nilStore *jwtauth.MemoryStorage
+			cfg.Storage = nilStore
+		}},
+		{"incompatible key IDs", func(cfg *jwt.Config) { cfg.KeyID, cfg.RequireKeyID = "signer", "verifier" }},
+		{"negative TTL without keys", func(cfg *jwt.Config) { cfg.TTL = jwtauth.Minutes(-1) }},
+		{"weak secret", func(cfg *jwt.Config) { cfg.Secret = jwtauth.NewSecret([]byte("short")) }},
+		{"invalid PEM", func(cfg *jwt.Config) {
+			cfg.Algorithm, cfg.PrivateKey = jwtauth.EdDSA, "-----BEGIN PRIVATE KEY-----"
+		}},
+		{"unexpected PEM for HMAC", func(cfg *jwt.Config) { cfg.PrivateKey = "file://key.pem" }},
+		{"asymmetric passphrase without key", func(cfg *jwt.Config) {
+			cfg.Algorithm, cfg.Passphrase = jwtauth.EdDSA, jwtauth.NewSecret([]byte("passphrase"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := laravel.New(baseOptions(t, jwt.New(tc.configure))); !errors.Is(err, jwtauth.ErrInvalidConfig) {
+				t.Fatalf("invalid startup config returned %v", err)
+			}
+		})
+	}
+}
+
+func TestParserAdd(t *testing.T) {
+	p := jwt.NewParser(jwt.AuthHeaders{})
+	r := web.NewRequest(&http.Request{URL: &url.URL{Path: "/"}, Header: http.Header{"X-Credential": {"Key test-value"}}})
+	if _, err := p.Parse(r); !errors.Is(err, jwtauth.ErrTokenAbsent) {
+		t.Fatal("token was extracted before installing the parser")
+	}
+	p.Add(requestParserFunc(func(r *web.Request) (string, error) {
+		token, ok := strings.CutPrefix(r.Header.Get("X-Credential"), "Key ")
+		if !ok {
+			return "", jwtauth.ErrTokenAbsent
+		}
+		return token, nil
+	}))
+	if token, err := p.Parse(r); err != nil || token != "test-value" {
+		t.Fatalf("appended parser did not extract the token: %v", err)
+	}
+}
+
+type requestParserFunc func(*web.Request) (string, error)
+
+func (f requestParserFunc) Parse(r *web.Request) (string, error) { return f(r) }
+
+func TestCredentialRedaction(t *testing.T) {
+	signingSecret := "synthetic-signing-secret-marker"
+	private, public, err := jwtauth.GenerateKeyPair(jwtauth.EdDSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := jwtauth.NewAsymmetricKeySetFromPEM(jwtauth.EdDSA, private, public, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := jwtauth.DefaultConfig()
+	core.Algorithm, core.Keys = jwtauth.EdDSA, keys
+	manager, err := jwtauth.NewManager(core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := manager.Encode(map[string]any{"sensitive": signingSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := jwtauth.ValidatePayload(map[string]any{"sensitive": signingSecret}, jwtauth.Header{},
+		jwtauth.ValidatorConfig{RequiredClaims: []string{}}, time.Now(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := jwt.DefaultConfig()
+	adapter.Secret = jwtauth.NewSecret([]byte(signingSecret))
+	adapter.PrivateKey = string(private)
+	adapter.Passphrase = jwtauth.NewSecret([]byte("synthetic-passphrase"))
+	for _, value := range []interface {
+		fmt.Stringer
+		encoding.TextMarshaler
+	}{
+		adapter.Secret, token, keys, payload, manager, core, adapter, &adapter,
+	} {
+		t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
+			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
+				if got := fmt.Sprintf(verb, value); got != value.String() {
+					t.Fatalf("%s exposed data or changed the safe representation for %T", verb, value)
+				}
+			}
+			var log bytes.Buffer
+			slog.New(slog.NewJSONHandler(&log, nil)).Info("test", "value", value)
+			var record map[string]any
+			if err := json.Unmarshal(log.Bytes(), &record); err != nil || record["value"] != value.String() {
+				t.Fatalf("unsafe log representation for %T: %v", value, err)
+			}
+			if got, err := json.Marshal(value); err != nil || string(got) != `"[REDACTED]"` {
+				t.Fatalf("unsafe JSON representation for %T: %v", value, err)
+			}
+			if got, err := value.MarshalText(); err != nil || string(got) != "[REDACTED]" {
+				t.Fatalf("unsafe text representation for %T: %v", value, err)
+			}
+		})
+	}
+}
+
+func TestRequestLogsScrubLongJWTHeadersAndRouteCredentials(t *testing.T) {
+	var logs bytes.Buffer
+	opts := baseOptions(t, jwt.New())
+	opts.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		route.Get("/unparsed/{value}", func(*web.Request) *web.Response { return web.NoContent() })
+		route.Get("/credential/{token}", func(*web.Request) *web.Response {
+			return web.Fail(errors.New("request failed"))
+		})
+	}
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	header := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(" ", 120) + `{"alg":"HS256"}`))
+	longToken := header + ".e30.c2ln"
+	app.Get("/unparsed/" + longToken).AssertStatus(204)
+	const routeValue = "opaque-route-credential"
+	app.Get("/credential/" + routeValue).AssertStatus(500)
+	if output := logs.String(); strings.Contains(output, longToken) || strings.Contains(output, routeValue) ||
+		!strings.Contains(output, "/unparsed/[redacted]") || !strings.Contains(output, "/credential/[redacted]") {
+		t.Fatal("request logs failed to scrub a potential JWT or bound token parameter")
+	}
 }

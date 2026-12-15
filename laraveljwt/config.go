@@ -13,10 +13,13 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
 	"go.laravel.com/config"
@@ -31,6 +34,8 @@ type Config struct {
 	PublicKey string
 	// PrivateKey is jwt.keys.private (JWT_PRIVATE_KEY), inline PEM or file://.
 	PrivateKey string
+	// BasePath resolves relative file:// keys against the application root.
+	BasePath string
 	// Passphrase is jwt.keys.passphrase (JWT_PASSPHRASE).
 	Passphrase jwtauth.Secret
 	// TTL is jwt.ttl (JWT_TTL). Nil omits expiration. Set JWT_TTL=none
@@ -61,6 +66,10 @@ type Config struct {
 	CookieKeyName string
 	// Issuer (JWT_ISSUER) overrides jwt-auth's request-derived issuer.
 	Issuer string
+	// AllowedIssuers and AllowedAudiences constrain JWT iss and aud, respectively.
+	// Set them with JWT_ALLOWED_ISSUERS and JWT_ALLOWED_AUDIENCES.
+	AllowedIssuers   []string
+	AllowedAudiences []string
 	// KeyID (JWT_KEY_ID) identifies the signing key in the protected header.
 	KeyID string
 	// RequireKeyID (JWT_REQUIRE_KEY_ID) pins the header kid in single-key mode.
@@ -106,10 +115,18 @@ func (c Config) Validate() error {
 }
 
 func (c Config) coreConfig() (jwtauth.Config, error) {
-	keys, err := c.keys()
+	cfg, err := c.coreSettings()
 	if err != nil {
-		return jwtauth.Config{}, err
+		return cfg, err
 	}
+	cfg.Keys, err = c.keys()
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c Config) coreSettings() (jwtauth.Config, error) {
 	required := c.RequiredClaims
 	if required == nil {
 		required = jwtauth.DefaultConfig().RequiredClaims
@@ -119,14 +136,51 @@ func (c Config) coreConfig() (jwtauth.Config, error) {
 	}
 
 	cfg := jwtauth.Config{
-		Algorithm: keys.Algorithm(), Keys: keys, TTL: c.TTL, RefreshTTL: c.RefreshTTL,
+		Algorithm: c.Algorithm, TTL: c.TTL, RefreshTTL: c.RefreshTTL,
 		RefreshIAT: c.RefreshIAT, Leeway: c.Leeway, RequiredClaims: required,
 		PersistentClaims: c.PersistentClaims, LockSubject: c.LockSubject,
 		BlacklistEnabled: c.BlacklistEnabled, BlacklistGracePeriod: c.BlacklistGracePeriod,
 		DefaultIssuer: c.Issuer, MaxTokenBytes: c.MaxTokenBytes,
+		AllowedIssuers: c.AllowedIssuers, AllowedAudiences: c.AllowedAudiences,
 		Clock: c.Clock, Storage: c.Storage, JTI: c.JTI,
 	}
-	return cfg, cfg.Validate()
+	if err := cfg.ValidateSettings(); err != nil {
+		return cfg, err
+	}
+	if c.Issuer != "" && len(c.AllowedIssuers) != 0 && !slices.Contains(c.AllowedIssuers, c.Issuer) {
+		return cfg, configError("configured issuer must be allowed")
+	}
+	if c.VerificationKeyring != nil && c.VerificationKeyringPEM != nil {
+		return cfg, configError("configure a single verification keyring")
+	}
+	if c.RequireKeyID != "" && (c.VerificationKeyring != nil || c.VerificationKeyringPEM != nil) {
+		return cfg, configError("required key ID is available only in single-key mode")
+	}
+	if c.RequireKeyID != "" && c.KeyID != "" && c.KeyID != c.RequireKeyID {
+		return cfg, configError("signing key ID must match the required key ID")
+	}
+	for _, id := range []string{c.KeyID, c.RequireKeyID} {
+		if id != "" && (len(id) > 256 || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl)) {
+			return cfg, configError("invalid key ID")
+		}
+	}
+	algo := c.Algorithm
+	if algo == "" {
+		algo = jwtauth.HS256
+	}
+	if algo.IsSymmetric() {
+		if c.PrivateKey != "" || c.PublicKey != "" || !c.Passphrase.IsZero() || c.VerificationKeyringPEM != nil {
+			return cfg, configError("PEM configuration requires an asymmetric algorithm")
+		}
+	} else if !c.Secret.IsZero() || (!c.Passphrase.IsZero() && c.PrivateKey == "") {
+		return cfg, configError("asymmetric algorithms require asymmetric key material and a private key for a passphrase")
+	}
+	return cfg, nil
+}
+
+func (c Config) hasKeyMaterial() bool {
+	return !c.Secret.IsZero() || c.PrivateKey != "" || c.PublicKey != "" ||
+		len(c.VerificationKeyring) != 0 || len(c.VerificationKeyringPEM) != 0
 }
 
 func (c Config) keys() (*jwtauth.KeySet, error) {
@@ -136,9 +190,6 @@ func (c Config) keys() (*jwtauth.KeySet, error) {
 	}
 	if !algo.IsValid() {
 		return nil, jwtauth.ErrInvalidAlgorithm
-	}
-	if c.VerificationKeyring != nil && c.VerificationKeyringPEM != nil {
-		return nil, configError("configure a single verification keyring")
 	}
 	var opts []jwtauth.KeySetOption
 	if c.KeyID != "" {
@@ -156,11 +207,11 @@ func (c Config) keys() (*jwtauth.KeySet, error) {
 	if algo.IsSymmetric() {
 		return jwtauth.NewSymmetricKeySet(algo, c.Secret.Bytes(), opts...)
 	}
-	private, err := loadPEM(c.PrivateKey)
+	private, err := loadPEM(c.PrivateKey, c.BasePath)
 	if err != nil {
 		return nil, err
 	}
-	public, err := loadPEM(c.PublicKey)
+	public, err := loadPEM(c.PublicKey, c.BasePath)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +227,15 @@ func (c Config) GoString() string { return c.String() }
 // LogValue returns a redacted log value for the jwt.php settings.
 func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
+// Format writes a redacted representation for fmt.
+func (v Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
+// MarshalText encodes the redaction marker.
+func (Config) MarshalText() ([]byte, error) { return []byte("[REDACTED]"), nil }
+
+// MarshalJSON encodes the redaction marker as a JSON string.
+func (Config) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
+
 func (c Config) clone() Config {
 	if c.TTL != nil {
 		c.TTL = jwtauth.DurationPtr(*c.TTL)
@@ -185,6 +245,8 @@ func (c Config) clone() Config {
 	}
 	c.RequiredClaims = slices.Clone(c.RequiredClaims)
 	c.PersistentClaims = slices.Clone(c.PersistentClaims)
+	c.AllowedIssuers = slices.Clone(c.AllowedIssuers)
+	c.AllowedAudiences = slices.Clone(c.AllowedAudiences)
 	c.Parsers = slices.Clone(c.Parsers)
 	c.VerificationKeyring = maps.Clone(c.VerificationKeyring)
 	for id, key := range c.VerificationKeyring {
@@ -218,6 +280,24 @@ func (c *Config) readFrom(env *config.Env) error {
 	c.PrivateKey = env.String("JWT_PRIVATE_KEY", c.PrivateKey)
 	c.CookieKeyName = env.String("JWT_COOKIE_KEY_NAME", c.CookieKeyName)
 	c.Issuer = env.String("JWT_ISSUER", c.Issuer)
+	for _, setting := range []struct {
+		name string
+		dest *[]string
+	}{
+		{"JWT_ALLOWED_ISSUERS", &c.AllowedIssuers}, {"JWT_ALLOWED_AUDIENCES", &c.AllowedAudiences},
+	} {
+		raw := strings.TrimSpace(env.String(setting.name, ""))
+		if raw == "" {
+			continue
+		}
+		for value := range strings.SplitSeq(raw, ",") {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return configError(setting.name + " requires a comma-separated list without empty entries")
+			}
+			*setting.dest = append(*setting.dest, value)
+		}
+	}
 	c.KeyID = env.String("JWT_KEY_ID", c.KeyID)
 	c.RequireKeyID = env.String("JWT_REQUIRE_KEY_ID", c.RequireKeyID)
 	c.CacheStore = env.String("JWT_BLACKLIST_CACHE_STORE", c.CacheStore)
@@ -317,21 +397,25 @@ func configError(message string) error {
 
 const maxPEMBytes = 64 << 10
 
-func loadPEM(value string) ([]byte, error) {
+func loadPEM(value, basePath string) ([]byte, error) {
+	if value == "" {
+		return nil, nil
+	}
 	value = strings.TrimSpace(value)
 	switch {
-	case value == "":
-		return nil, nil
 	case strings.HasPrefix(value, "-----BEGIN ") && len(value) <= maxPEMBytes:
 		return []byte(value), nil
 	case strings.HasPrefix(value, "file://"):
-		return readPEM(strings.TrimPrefix(value, "file://"))
+		return readPEM(strings.TrimPrefix(value, "file://"), basePath)
 	default:
 		return nil, configError("key must be bounded inline PEM or a file:// path")
 	}
 }
 
-func readPEM(path string) ([]byte, error) {
+func readPEM(path, basePath string) ([]byte, error) {
+	if basePath != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(basePath, path)
+	}
 	invalid := configError("key file must be a readable regular file of at most 64 KiB")
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxPEMBytes {

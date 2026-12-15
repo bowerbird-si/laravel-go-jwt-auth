@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 
 	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
 	laravel "go.laravel.com"
@@ -43,7 +45,8 @@ func (p *Package) Register(app *laravel.Registrar) error {
 			}
 		}
 	}
-	core, err := cfg.coreConfig()
+	cfg.BasePath = cmp.Or(cfg.BasePath, app.Config().App.BasePath)
+	core, err := cfg.coreSettings()
 	if err != nil {
 		return err
 	}
@@ -52,26 +55,39 @@ func (p *Package) Register(app *laravel.Registrar) error {
 			WithCachePrefix(cmp.Or(cfg.CachePrefix, defaultCachePrefix)))
 		core.Storage = cfg.Storage
 	}
-	core.DefaultIssuer = cmp.Or(cfg.Issuer, app.Config().App.URL)
-	manager, err := jwtauth.NewManager(core)
-	if err != nil {
-		return err
+	svc := &service{initErr: jwtauth.ErrInvalidConfig}
+	if cfg.hasKeyMaterial() {
+		core.Keys, err = cfg.keys()
+		if err != nil {
+			return err
+		}
+		core.DefaultIssuer = cmp.Or(cfg.Issuer, app.Config().App.URL)
+		svc.manager, err = jwtauth.NewManager(core)
+		if err != nil {
+			return err
+		}
+		svc.initErr = nil
 	}
 	parsers := cfg.Parsers
 	if parsers == nil {
 		parsers = DefaultParsers(cfg)
 	}
-	app.Services(&service{manager: manager, config: cfg.clone(), parser: NewParser(parsers...)})
+	svc.config, svc.parser = cfg.clone(), NewParser(parsers...)
+	app.Services(svc)
 	app.Commands(&SecretCommand{}, &GenerateCertsCommand{})
 	app.Errors(web.Errors{DontFlash: []string{"token"}})
+	app.Middleware(func(m *laravel.Middleware) {
+		m.Global.Prepend(web.MiddlewareFunc(retainLogRequest))
+	})
 	app.LogHandler(func(next slog.Handler) slog.Handler {
-		return requestLogHandler{Handler: next}
+		return requestLogHandler{Handler: next, parser: svc.parser}
 	})
 	return nil
 }
 
 type service struct {
 	manager *jwtauth.Manager
+	initErr error
 	config  Config
 	parser  *Parser
 }
@@ -81,6 +97,7 @@ func serviceFrom(ctx context.Context) *service {
 }
 
 // From returns the per-application equivalent of PHP's jwt-auth Manager.
+// It returns nil until key material is configured.
 func From(ctx context.Context) *jwtauth.Manager { return serviceFrom(ctx).manager }
 
 // ConfigFrom returns a snapshot of the application's jwt.php settings.
@@ -100,19 +117,32 @@ type credentials struct {
 // PHP's JWT::getPayload.
 func PayloadFrom(ctx context.Context) (*jwtauth.Payload, bool) {
 	value, ok := ctx.Value(credentialsKey{}).(credentials)
-	return value.payload, ok
+	return value.payload, ok && value.payload != nil
 }
 
 // TokenFrom retrieves the verified token attached by JWT middleware, like
 // PHP's JWT::getToken.
 func TokenFrom(ctx context.Context) (jwtauth.Token, bool) {
 	value, ok := ctx.Value(credentialsKey{}).(credentials)
-	return value.token, ok
+	return value.token, ok && value.token.Raw() != ""
 }
 
 // The kernel writes the decoded request path in access logs and failure
 // reports. Scrub JWTs before they reach the application's log handler.
-type requestLogHandler struct{ slog.Handler }
+type logRequestKey struct{}
+
+func retainLogRequest(r *web.Request, next web.Next) *web.Response {
+	// Keep the kernel's request visible to its logger after routing populates
+	// PathValue. The kernel owns this request copy.
+	request := r.Request
+	*request = *request.WithContext(context.WithValue(request.Context(), logRequestKey{}, request))
+	return next(r)
+}
+
+type requestLogHandler struct {
+	slog.Handler
+	parser *Parser
+}
 
 var compactJWT = regexp.MustCompile(`[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 
@@ -129,10 +159,37 @@ func (h requestLogHandler) Handle(ctx context.Context, record slog.Record) error
 	if web.RequestID(ctx) == "" {
 		return h.Handler.Handle(ctx, record)
 	}
-	safe := slog.NewRecord(record.Time, record.Level, redactJWTs(record.Message), record.PC)
+	var path, safePath string
+	if r, ok := ctx.Value(logRequestKey{}).(*http.Request); ok {
+		path = r.URL.Path
+		safePath = path
+		for _, parser := range h.parser.Parsers() {
+			var key string
+			switch parser := parser.(type) {
+			case RouteParams:
+				key = cmp.Or(parser.Key, "token")
+			case *RouteParams:
+				if parser != nil {
+					key = cmp.Or(parser.Key, "token")
+				}
+			}
+			if key != "" {
+				if value := r.PathValue(key); value != "" {
+					safePath = strings.ReplaceAll(safePath, value, "[redacted]")
+				}
+			}
+		}
+	}
+	scrub := func(value string) string {
+		if path != "" && path != safePath {
+			value = strings.ReplaceAll(value, path, safePath)
+		}
+		return redactJWTs(value)
+	}
+	safe := slog.NewRecord(record.Time, record.Level, scrub(record.Message), record.PC)
 	record.Attrs(func(attr slog.Attr) bool {
 		if attr.Key == "path" && attr.Value.Kind() == slog.KindString {
-			attr.Value = slog.StringValue(redactJWTs(attr.Value.String()))
+			attr.Value = slog.StringValue(scrub(attr.Value.String()))
 		}
 		safe.AddAttrs(attr)
 		return true
@@ -141,9 +198,11 @@ func (h requestLogHandler) Handle(ctx context.Context, record slog.Record) error
 }
 
 func (h requestLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return requestLogHandler{Handler: h.Handler.WithAttrs(attrs)}
+	h.Handler = h.Handler.WithAttrs(attrs)
+	return h
 }
 
 func (h requestLogHandler) WithGroup(name string) slog.Handler {
-	return requestLogHandler{Handler: h.Handler.WithGroup(name)}
+	h.Handler = h.Handler.WithGroup(name)
+	return h
 }

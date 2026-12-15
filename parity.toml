@@ -92,6 +92,7 @@ upstream = "config('jwt.required_claims') (default ['iss','iat','exp','nbf','sub
 status = "covered"
 core = true
 tests = [
+  "laraveljwt/adapter_test.go::TestJWTRequiredClaimsEnvironment",
   "conformance_test.go::TestConformanceConfigDefaults",
   "laraveljwt/conformance_test.go::TestAdapterConformanceConfigDefaults",
   "testdata/conformance/config-defaults.json#config-default-required-claims",
@@ -238,7 +239,7 @@ tests = [
 
 [[ability]]
 id = "jwt.sign_eddsa"
-upstream = "lcobucci/jwt EdDSA (Ed25519) signing and verification"
+upstream = "Ed25519 signing and verification via the injected lcobucci/jwt 5.7.0 EdDSA signer in the PHP oracle"
 status = "covered"
 core = true
 tests = [
@@ -292,8 +293,9 @@ tests = [
 [[ability]]
 id = "token.structure_validation"
 upstream = "TokenValidator::check() requires three non-empty dot-separated segments with no whitespace"
-status = "covered"
+status = "diverged"
 core = true
+reason = "The Go parser requires raw base64url segments and rejects ambiguous credentials and malformed JSON."
 tests = [
   "conformance_test.go::TestConformanceClaimsAndValidation",
   "testdata/conformance/claims-and-validation.json#token-valid-three-segments",
@@ -341,9 +343,11 @@ tests = [
 [[ability]]
 id = "claims.validate_nbf"
 upstream = "NotBefore (nbf) validation with leeway throws TokenInvalidException"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Refresh enforces the same not-before bound as ordinary decoding so a future token cannot become usable early."
 tests = [
+  "manager_test.go::TestRefreshRejectsFutureNotBefore",
   "conformance_test.go::TestConformanceClaimsAndValidation",
   "testdata/conformance/claims-and-validation.json#validate-nbf-exact-now-valid",
   "testdata/conformance/claims-and-validation.json#validate-nbf-future-invalid",
@@ -401,9 +405,11 @@ tests = [
 [[ability]]
 id = "claims.audience_and_accessors"
 upstream = "Audience (string or array) and Payload::get, hasKey, matches, matchesStrict, immutability"
-status = "covered"
+status = "diverged"
 core = false
+reason = "Payload.Get looks up a literal top-level claim name. Configured issuer and audience allowlists are validated on decode and refresh."
 tests = [
+  "manager_test.go::TestIssuerAndAudiencePolicy",
   "conformance_test.go::TestConformanceSigning",
   "conformance_test.go::TestConformanceClaimsAndValidation",
   "testdata/conformance/signing.json#sign-hs256-custom-claims-and-aud-array",
@@ -423,9 +429,12 @@ tests = [
 [[ability]]
 id = "manager.refresh"
 upstream = "Manager::refresh(token, forceForever, resetClaims) with refresh_iat and persistent_claims"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Rotation preserves aud across claim resets unless explicitly overridden and validates both the input and replacement against configured issuer and audience policy."
 tests = [
+  "manager_test.go::TestRefreshPreservesAudienceWithResetClaims",
+  "manager_test.go::TestRefreshForceForeverOverridesGrace",
   "conformance_test.go::TestConformanceManagerAndBlacklist",
   "testdata/conformance/manager-and-blacklist.json#manager-refresh-preserves-iat-and-persistent-claims",
   "testdata/conformance/manager-and-blacklist.json#manager-refresh-without-reset-keeps-claims",
@@ -437,9 +446,11 @@ tests = [
 [[ability]]
 id = "manager.invalidate"
 upstream = "Manager::invalidate(token, forceForever) blacklists token or errors when blacklist disabled"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Revocation also accepts expired access tokens within their refresh window so logout can prevent later refresh."
 tests = [
+  "laraveljwt/adapter_test.go::TestLogoutRevokesExpiredRefreshableToken",
   "conformance_test.go::TestConformanceManagerAndBlacklist",
   "testdata/conformance/manager-and-blacklist.json#manager-invalidate-and-reject",
   "testdata/conformance/manager-and-blacklist.json#manager-invalidate-forever",
@@ -465,6 +476,7 @@ upstream = "Blacklist grace period keeps revoked token valid until valid_until w
 status = "covered"
 core = true
 tests = [
+  "manager_test.go::TestZeroGraceBlocksAcrossSkewedWorkers",
   "conformance_test.go::TestConformanceManagerAndBlacklist",
   "testdata/conformance/manager-and-blacklist.json#blacklist-grace-before-deadline-valid",
   "testdata/conformance/manager-and-blacklist.json#blacklist-grace-at-exact-deadline-blacklisted",
@@ -479,6 +491,7 @@ status = "covered"
 core = true
 # The fixture uses the oracle's array storage. Go integration tests exercise Laravel cache.
 tests = [
+  "laraveljwt/storage_test.go::TestCacheStorageRejectsFailover",
   "laraveljwt/storage_test.go::TestCacheStorage",
   "laraveljwt/storage_test.go::TestGraceAndConcurrentRefresh",
   "testdata/conformance/manager-and-blacklist.json#blacklist-remove-and-clear",
@@ -490,6 +503,7 @@ upstream = "Http\\Parser\\Parser chain priority order, hasToken, parseToken, set
 status = "covered"
 core = true
 tests = [
+  "laraveljwt/adapter_test.go::TestParserAdd",
   "conformance_test.go::TestConformanceHTTPParsers",
   "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
   "testdata/conformance/http-parsers.json#parser-chain-priority-order",
@@ -503,6 +517,7 @@ upstream = "Http\\Parser\\AuthHeaders parses Authorization Bearer (case-insensit
 status = "covered"
 core = true
 tests = [
+  "parser_test.go::TestStrictAuthHeaders",
   "conformance_test.go::TestConformanceHTTPParsers",
   "laraveljwt/conformance_test.go::TestAdapterConformanceHTTPParsers",
   "testdata/conformance/http-parsers.json#parser-auth-header-standard-bearer",
@@ -577,6 +592,7 @@ upstream = "JWT::fromSubject, fromUser, check, checkOrFail, payload, getClaim, s
 status = "covered"
 core = true
 tests = [
+  "manager_test.go::TestManagerRefreshAndSubjectLock",
   "conformance_test.go::TestConformanceClaimsAndValidation",
   "conformance_test.go::TestConformanceManagerAndBlacklist",
   "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
@@ -586,9 +602,11 @@ tests = [
 [[ability]]
 id = "guard.request_guard"
 upstream = "JWTGuard implementing Laravel Guard (user, id, userOrFail, attempt, validate, login, logout, refresh, invalidate, tokenById, once, onceUsingId, byId)"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Typed guards require a matching prv on authentication, refresh, and invalidation by default and use Go auth without PHP guard events."
 tests = [
+  "laraveljwt/adapter_test.go::TestTypedGuardSubjectPolicy",
   "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
   "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
   "testdata/conformance/guard-and-middleware.json#guard-attempt-and-user",
@@ -613,9 +631,11 @@ tests = [
 [[ability]]
 id = "middleware.check"
 upstream = "Http\\Middleware\\Check (jwt.check) optionally authenticates when a token is present"
-status = "covered"
+status = "diverged"
 core = false
+reason = "Optional authentication clears prior identity on guest requests and propagates infrastructure failures."
 tests = [
+  "laraveljwt/adapter_test.go::TestStackedJWTGuards",
   "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
   "testdata/conformance/guard-and-middleware.json#middleware-check-passes-guest-and-auth",
 ]
@@ -623,9 +643,11 @@ tests = [
 [[ability]]
 id = "middleware.refresh_token"
 upstream = "Http\\Middleware\\RefreshToken (jwt.refresh) refreshes token and sets Authorization: Bearer response header"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Verifies the incoming token before the handler and rotates only on successful responses, which always carry Cache-Control: no-store."
 tests = [
+  "laraveljwt/adapter_test.go::TestRenewalRequiresSuccessfulResponse/refresh",
   "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
   "testdata/conformance/guard-and-middleware.json#middleware-refresh-sets-auth-header",
 ]
@@ -633,9 +655,11 @@ tests = [
 [[ability]]
 id = "middleware.authenticate_and_renew"
 upstream = "Http\\Middleware\\AuthenticateAndRenew (jwt.renew) authenticates request and attaches refreshed Authorization: Bearer header"
-status = "covered"
+status = "diverged"
 core = false
+reason = "Rotates only on successful handler responses, which always carry Cache-Control: no-store."
 tests = [
+  "laraveljwt/adapter_test.go::TestRenewalRequiresSuccessfulResponse/renew",
   "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
   "testdata/conformance/guard-and-middleware.json#middleware-authenticate-and-renew",
 ]
@@ -647,6 +671,7 @@ status = "covered"
 core = true
 # The fixture records provider defaults. Go integration tests exercise application registration.
 tests = [
+  "laraveljwt/commands_test.go::TestUnconfiguredJWTServiceFailsClosed",
   "laraveljwt/adapter_test.go::TestGuardAndMiddleware",
   "laraveljwt/adapter_test.go::TestSharedPackageAndRedaction",
   "testdata/conformance/config-defaults.json#config-default-providers",

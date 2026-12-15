@@ -147,3 +147,29 @@ func TestCookiesAndChain(t *testing.T) {
 		t.Fatal("empty chain did not report absent token")
 	}
 }
+
+func TestStrictAuthHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		values       []string
+		want         error
+	}{
+		{"authorization", "Authorization", []string{"Bearer tok"}, nil},
+		{"CGI fallback", "HTTP_AUTHORIZATION", []string{"Bearer tok"}, ErrTokenAbsent},
+		{"redirect fallback", "REDIRECT_HTTP_AUTHORIZATION", []string{"Bearer tok"}, ErrTokenAbsent},
+		{"mixed schemes", "Authorization", []string{"Bearer tok, Basic other"}, ErrTokenInvalid},
+		{"duplicate header", "Authorization", []string{"Bearer tok", "Basic other"}, ErrTokenInvalid},
+		{"incomplete", "Authorization", []string{"Bearer"}, ErrTokenInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			for _, value := range tc.values {
+				r.Header.Add(tc.header, value)
+			}
+			token, err := (AuthHeaders{Strict: true}).Parse(r)
+			if !errors.Is(err, tc.want) || (err == nil && token != "tok") {
+				t.Fatalf("unexpected authorization result: %v", err)
+			}
+		})
+	}
+}

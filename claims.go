@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -49,12 +50,18 @@ type ValidatorConfig struct {
 	RefreshTTL *time.Duration
 	// Leeway is the NumericDate leeway setting.
 	Leeway time.Duration
+	// AllowedIssuers and AllowedAudiences constrain JWT iss and aud when nonempty.
+	AllowedIssuers   []string
+	AllowedAudiences []string
 }
 
 func requiredClaims() []string { return []string{"iss", "iat", "exp", "nbf", "sub", "jti"} }
 
 func validatorConfig(c Config) ValidatorConfig {
-	return ValidatorConfig{RequiredClaims: c.RequiredClaims, RefreshTTL: c.RefreshTTL, Leeway: c.Leeway}
+	return ValidatorConfig{
+		RequiredClaims: c.RequiredClaims, RefreshTTL: c.RefreshTTL, Leeway: c.Leeway,
+		AllowedIssuers: c.AllowedIssuers, AllowedAudiences: c.AllowedAudiences,
+	}
 }
 
 // ValidatePayload applies jwt-auth's PayloadValidator normal or refresh rules
@@ -70,6 +77,19 @@ func ValidatePayload(claims map[string]any, header Header, cfg ValidatorConfig, 
 	for _, name := range required {
 		if isNil(claims[name]) {
 			return nil, failure(ErrTokenInvalid, "validate payload", "required claim is missing")
+		}
+	}
+
+	if len(cfg.AllowedIssuers) != 0 {
+		issuer, ok := claims["iss"].(string)
+		if !ok || !slices.Contains(cfg.AllowedIssuers, issuer) {
+			return nil, failure(ErrTokenInvalid, "validate payload", "issuer is missing or not allowed")
+		}
+	}
+	if len(cfg.AllowedAudiences) != 0 {
+		aud, ok := audience(claims["aud"])
+		if !ok || !slices.ContainsFunc(aud, func(value string) bool { return slices.Contains(cfg.AllowedAudiences, value) }) {
+			return nil, failure(ErrTokenInvalid, "validate payload", "audience is missing or not allowed")
 		}
 	}
 
@@ -92,6 +112,9 @@ func ValidatePayload(claims map[string]any, header Header, cfg ValidatorConfig, 
 	if iat != nil && iat.Cmp(secondThreshold(nowSec, 0)) > 0 {
 		return nil, ErrTokenIssuedInFuture
 	}
+	if nbf != nil && nbf.Cmp(latest) > 0 {
+		return nil, ErrTokenNotYetValid
+	}
 	if refreshFlow {
 		if cfg.RefreshTTL != nil {
 			if iat == nil {
@@ -101,13 +124,8 @@ func ValidatePayload(claims map[string]any, header Header, cfg ValidatorConfig, 
 				return nil, ErrTokenRefreshExpired
 			}
 		}
-	} else {
-		if nbf != nil && nbf.Cmp(latest) > 0 {
-			return nil, ErrTokenNotYetValid
-		}
-		if exp != nil && exp.Cmp(secondThreshold(nowSec, -leeway)) < 0 {
-			return nil, ErrTokenExpired
-		}
+	} else if exp != nil && exp.Cmp(secondThreshold(nowSec, -leeway)) < 0 {
+		return nil, ErrTokenExpired
 	}
 	copiedClaims, ok := snapshotMap(claims, 0)
 	if !ok {

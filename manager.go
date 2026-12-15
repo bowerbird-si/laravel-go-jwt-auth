@@ -2,9 +2,12 @@ package jwtauth
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -64,6 +67,15 @@ func (m Manager) GoString() string { return m.String() }
 // LogValue returns a redacted manager summary.
 func (m Manager) LogValue() slog.Value { return slog.StringValue(m.String()) }
 
+// Format writes a redacted representation for fmt.
+func (v Manager) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+
+// MarshalText encodes the redaction marker.
+func (Manager) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+
+// MarshalJSON encodes the redaction marker as a JSON string.
+func (Manager) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
+
 type issueConfig struct {
 	claims map[string]any
 	issuer string
@@ -118,7 +130,7 @@ func (m *Manager) Issue(ctx context.Context, subject Subject, opts ...IssueOptio
 	}
 	maps.Copy(claims, subject.JWTCustomClaims())
 	maps.Copy(claims, c.claims)
-	return m.validateAndEncode(claims, now, false)
+	return m.validateAndEncode(claims, now, subjectPolicy{})
 }
 
 func subjectModel(subject Subject) string {
@@ -147,9 +159,12 @@ func (m *Manager) defaultClaims(now time.Time, issuer string, ttl *time.Duration
 	return claims, nil
 }
 
-func (m *Manager) validateAndEncode(claims map[string]any, now time.Time, refresh bool) (Token, error) {
-	payload, err := ValidatePayload(claims, Header{}, validatorConfig(m.config), now, refresh)
+func (m *Manager) validateAndEncode(claims map[string]any, now time.Time, policy subjectPolicy) (Token, error) {
+	payload, err := ValidatePayload(claims, Header{}, validatorConfig(m.config), now, false)
 	if err != nil {
+		return Token{}, err
+	}
+	if err := policy.check(payload); err != nil {
 		return Token{}, err
 	}
 	return m.Encode(payload.claims)
@@ -169,8 +184,19 @@ func (m *Manager) Encode(claims map[string]any) (Token, error) {
 
 type decodeConfig struct {
 	skipBlacklist bool
-	subjectModel  *string
-	requireModel  bool
+	subjectPolicy
+}
+
+type subjectPolicy struct {
+	model    *string
+	required bool
+}
+
+func (p subjectPolicy) check(payload *Payload) error {
+	if p.model != nil && (p.required || payload.Has("prv")) && !payload.RequireSubjectModel(*p.model) {
+		return ErrSubjectMismatch
+	}
+	return nil
 }
 
 // DecodeOption configures a call to Manager::decode.
@@ -181,12 +207,12 @@ func WithSkipBlacklist() DecodeOption { return func(c *decodeConfig) { c.skipBla
 
 // WithSubjectModel checks a model using JWT::checkSubjectModel semantics.
 func WithSubjectModel(model string) DecodeOption {
-	return func(c *decodeConfig) { c.subjectModel, c.requireModel = &model, false }
+	return func(c *decodeConfig) { c.subjectPolicy = subjectPolicy{model: &model} }
 }
 
 // WithRequiredSubjectModel requires a matching prv claim when decoding.
 func WithRequiredSubjectModel(model string) DecodeOption {
-	return func(c *decodeConfig) { c.subjectModel, c.requireModel = &model, true }
+	return func(c *decodeConfig) { c.subjectPolicy = subjectPolicy{model: &model, required: true} }
 }
 
 // Decode verifies and validates a token, like Manager::decode.
@@ -202,9 +228,8 @@ func (m *Manager) Decode(ctx context.Context, rawToken string, opts ...DecodeOpt
 	if err != nil {
 		return nil, err
 	}
-	if c.subjectModel != nil && (c.requireModel || payload.Has("prv")) &&
-		!payload.RequireSubjectModel(*c.subjectModel) {
-		return nil, ErrSubjectMismatch
+	if err := c.subjectPolicy.check(payload); err != nil {
+		return nil, err
 	}
 	if !c.skipBlacklist && m.blacklist != nil {
 		if err := m.checkBlacklist(ctx, payload, now); err != nil {
@@ -250,6 +275,7 @@ type refreshConfig struct {
 	forceForever bool
 	resetClaims  bool
 	issuer       *string
+	subjectPolicy
 }
 
 // RefreshOption supplies per-call settings to Manager::refresh.
@@ -272,29 +298,56 @@ func WithRefreshIssuer(issuer string) RefreshOption {
 	return func(c *refreshConfig) { c.issuer = &issuer }
 }
 
-// Refresh replaces a token as Manager::refresh does. The blacklist atomically
-// claims the old token before returning a replacement.
-func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshOption) (Token, error) {
-	now := m.config.Clock()
+// WithRefreshSubjectModel applies JWT::checkSubjectModel when rotating a token.
+func WithRefreshSubjectModel(model string) RefreshOption {
+	return func(c *refreshConfig) { c.subjectPolicy = subjectPolicy{model: &model} }
+}
+
+// WithRequiredRefreshSubjectModel requires a matching prv claim when rotating a token.
+func WithRequiredRefreshSubjectModel(model string) RefreshOption {
+	return func(c *refreshConfig) { c.subjectPolicy = subjectPolicy{model: &model, required: true} }
+}
+
+// VerifyRefreshable performs Manager::refresh's verification without consuming the token.
+func (m *Manager) VerifyRefreshable(ctx context.Context, rawToken string) error {
+	_, err := m.verifyRefreshable(ctx, rawToken, m.config.Clock(), subjectPolicy{})
+	return err
+}
+
+func (m *Manager) verifyRefreshable(ctx context.Context, rawToken string, now time.Time, policy subjectPolicy) (*Payload, error) {
 	payload, err := m.decode(ctx, rawToken, now, true)
 	if err != nil {
-		return Token{}, err
+		return nil, err
+	}
+	if err := policy.check(payload); err != nil {
+		return nil, err
 	}
 	if m.blacklist != nil {
 		if err := m.checkBlacklist(ctx, payload, now); err != nil {
-			return Token{}, err
+			return nil, err
 		}
 	}
+	return payload, nil
+}
+
+// Refresh replaces a token as Manager::refresh does. The blacklist atomically
+// claims the old token before returning a replacement.
+func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshOption) (Token, error) {
 	c := refreshConfig{claims: make(map[string]any)}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&c)
 		}
 	}
+	now := m.config.Clock()
+	payload, err := m.verifyRefreshable(ctx, rawToken, now, c.subjectPolicy)
+	if err != nil {
+		return Token{}, err
+	}
 	issuer := m.config.DefaultIssuer
 	if c.issuer != nil {
 		issuer = *c.issuer
-	} else if issuer == "" {
+	} else if issuer == "" || (len(m.config.AllowedIssuers) != 0 && !slices.Contains(m.config.AllowedIssuers, issuer)) {
 		if oldIss, ok := payload.Issuer(); ok {
 			issuer = oldIss
 		}
@@ -318,6 +371,12 @@ func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshO
 			claims[name] = value
 		}
 	}
+	if value, ok := payload.claims["aud"]; ok {
+		claims["aud"] = value
+	}
+	if value, ok := c.claims["aud"]; ok {
+		claims["aud"] = value
+	}
 	if value, ok := payload.claims["sub"]; ok {
 		claims["sub"] = value
 	} else {
@@ -337,7 +396,7 @@ func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshO
 	} else if iat, ok := payload.claims["iat"]; ok {
 		claims["iat"] = iat
 	}
-	replacement, err := m.validateAndEncode(claims, now, true)
+	replacement, err := m.validateAndEncode(claims, now, c.subjectPolicy)
 	if err != nil {
 		return Token{}, err
 	}
@@ -364,15 +423,37 @@ func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshO
 	return replacement, nil
 }
 
+// InvalidateOption configures subject checks for Manager::invalidate.
+type InvalidateOption func(*subjectPolicy)
+
+// WithInvalidateSubjectModel applies JWT::checkSubjectModel before revocation.
+func WithInvalidateSubjectModel(model string) InvalidateOption {
+	return func(p *subjectPolicy) { *p = subjectPolicy{model: &model} }
+}
+
+// WithRequiredInvalidateSubjectModel requires a matching prv claim before revocation.
+func WithRequiredInvalidateSubjectModel(model string) InvalidateOption {
+	return func(p *subjectPolicy) { *p = subjectPolicy{model: &model, required: true} }
+}
+
 // Invalidate revokes a token, like Manager::invalidate. ForceForever upgrades
 // any existing entry to an immediate permanent revocation.
-func (m *Manager) Invalidate(ctx context.Context, rawToken string, forceForever bool) error {
+func (m *Manager) Invalidate(ctx context.Context, rawToken string, forceForever bool, opts ...InvalidateOption) error {
 	if m.blacklist == nil {
 		return ErrBlacklistDisabled
 	}
 	now := m.config.Clock()
-	payload, err := m.decode(ctx, rawToken, now, false)
+	payload, err := m.decode(ctx, rawToken, now, true)
 	if err != nil {
+		return err
+	}
+	var policy subjectPolicy
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&policy)
+		}
+	}
+	if err := policy.check(payload); err != nil {
 		return err
 	}
 	if forceForever {

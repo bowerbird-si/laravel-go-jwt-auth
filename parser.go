@@ -22,6 +22,8 @@ type RequestParser interface {
 type AuthHeaders struct {
 	Header string
 	Prefix string
+	// Strict accepts only a single, complete credential in the configured header.
+	Strict bool
 }
 
 // Parse reads a case-insensitive scheme followed by a token from the configured header.
@@ -37,7 +39,14 @@ func (p AuthHeaders) Parse(r *http.Request) (string, error) {
 		prefix = "Bearer"
 	}
 	values := r.Header.Values(name)
-	if len(values) == 0 && strings.EqualFold(name, "Authorization") {
+	if p.Strict {
+		switch {
+		case len(values) == 0:
+			return "", ErrTokenAbsent
+		case len(values) != 1 || strings.ContainsAny(values[0], ",\r\n"):
+			return "", ErrTokenInvalid
+		}
+	} else if len(values) == 0 && strings.EqualFold(name, "Authorization") {
 		for _, alt := range []string{"HTTP_AUTHORIZATION", "REDIRECT_HTTP_AUTHORIZATION"} {
 			if values = r.Header.Values(alt); len(values) != 0 {
 				break
@@ -64,6 +73,9 @@ func (p AuthHeaders) Parse(r *http.Request) (string, error) {
 			}
 			token = value
 		}
+	}
+	if p.Strict && token == "" {
+		return "", ErrTokenInvalid
 	}
 	return parsedToken(token)
 }

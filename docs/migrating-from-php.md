@@ -79,13 +79,17 @@ routes.Get("/me", func(r *web.Request) *web.Response {
 
 ## Deliberate differences from PHP
 
-The coverage matrix in [`parity.toml`](../parity.toml) marks five upstream rows as `diverged`:
+See [the parity matrix](../parity.toml) for the fixture and test references.
 
-1. **`config.show_black_list_exception`**: When `BlacklistEnabled` is `true`, revoked tokens always fail closed with `jwtauth.ErrTokenBlacklisted`. Applications control logging instead of suppressing revocation errors.
-2. **`config.providers`**: Laravel for Go wires typed Go interfaces and structs (`jwtauth.KeySet`, `auth.Users[U]`, `jwtauth.Storage`) through `laraveljwt.Package` and `laraveljwt.Config` rather than PHP class-name strings.
-3. **`jwt.namshi_provider`**: The deprecated Namshi provider is omitted. Signing and verification use Go's standard library cryptography matching `Lcobucci` and `lcobucci/jwt` 5.7.0 (HS/RS/ES 256/384/512 and EdDSA).
-4. **`parser.lumen_route_params`**: Lumen is a separate PHP micro-framework. Use `laraveljwt.RouteParams` for route parameters in Laravel for Go.
-5. **`provider.publish_and_lumen`**: Laravel for Go reads typed `laraveljwt.Config` settings from `JWT_*` environment variables and registers immutable per-application services without `vendor:publish` PHP config files, global facade caches, or Lumen bindings.
+- When the blacklist is enabled, revoked tokens always fail closed with `jwtauth.ErrTokenBlacklisted`. Expired access tokens can still be revoked while refreshable. `CacheStorage.Flush` clears the entire selected store, including entries outside the JWT prefix.
+- Laravel for Go wires typed Go implementations of key, user, and storage providers. Register `laraveljwt.New()` and configure it with `JWT_*` variables or Go callbacks. Go apps use `laraveljwt.RouteParams` for route parameters.
+- Go's standard library handles HS, RS, and ES signing and verification at 256, 384, and 512 bits. EdDSA interoperability uses an injected `lcobucci/jwt` 5.7.0 signer in the PHP oracle because upstream `Lcobucci::$signers` omits EdDSA by default. The deprecated Namshi provider is omitted.
+- Supply custom claims as Go maps in place of PHP's `ClaimFactory::extend` class map. `Payload.Get("profile.role")` looks for the literal key `profile.role`. To read nested claims, get `profile` and inspect the map it contains.
+- JWT middleware integrates with Go `auth` and exposes the verified payload through `laraveljwt.PayloadFrom`. Use Go application code for actions formerly handled by PHP guard lifecycle events. `jwtauth.Manager` takes each raw token and its options per call.
+- The Go parser rejects ambiguous credentials and requires raw base64url JWT segments. Use `AuthHeaders{Strict: true}` for a single credential in the configured header. Tokens with duplicate JSON keys are rejected.
+- Typed guards require a matching `prv` on authentication, refresh, and invalidation. Use `WithStrictSubjectLock[User](false)` to accept tokens missing that claim during migration. Refresh checks `nbf` and preserves `aud` even with `WithResetClaims()`. Configured issuer and audience allowlists apply to both the incoming token and the replacement.
+- `Check` clears earlier identity on a guest request and propagates infrastructure and user-store errors. Both renewal middleware rotate only after a successful 2xx response without a cause and set `Cache-Control: no-store`.
+- `go run . jwt:generate-certs` accepts `--algo` for the key family, `--bits` for RSA key size, `--sha` for the signing hash size, `--passphrase` for private-key encryption, `--dir` for the key directory, `--force` to replace existing files, and `--env` for the environment file.
 
 ## Migration traps
 
@@ -93,4 +97,3 @@ The coverage matrix in [`parity.toml`](../parity.toml) marks five upstream rows 
 - **Reading raw tokens:** `jwtauth.Token.String()` returns `[REDACTED]` to prevent accidental log exposure. Call `token.Raw()` when serializing a response or setting a header.
 - **Secret length minimums:** HS256 requires at least 32 bytes, HS384 at least 48 bytes, and HS512 at least 64 bytes. Short development secrets such as `"secret"` are rejected at startup.
 - **Subject lock (`prv`) hashes:** `SubjectModelHash` computes lowercase SHA-1 hex matching PHP's `sha1($model)`. Implement `JWTSubjectModel() string` returning the exact PHP class name (for example `"App\\Models\\User"`) if Go and PHP services share tokens during migration.
-- **Stateless concurrency:** `jwtauth.Manager` is immutable and safe for concurrent use across goroutines without mutable request-scoped `refreshFlow` or `customClaims` state.

@@ -22,17 +22,17 @@ Common failure symptoms, underlying error sentinels, causes, and fixes when runn
 | `jwtauth.ErrTokenRefreshExpired` | Token `iat + RefreshTTL + Leeway < now`. | Require the user to sign in again, or enable `JWT_REFRESH_IAT=true` if rolling refresh windows are intended. |
 | `jwtauth.ErrTokenNotYetValid` | Token `nbf > now + Leeway`. | Sync server clocks with NTP or configure a small `JWT_LEEWAY`. |
 | `jwtauth.ErrTokenIssuedInFuture` | Token `iat > now` (matching PHP `IssuedAt` validation). | Sync server clocks with NTP across issuers and verifiers. |
-| `jwtauth.ErrSubjectMismatch` | Token `prv` hash does not match the guard's user model identifier. | Ensure the token was issued for the same user model, or implement `JWTSubjectModel() string` consistently across services. |
+| `jwtauth.ErrSubjectMismatch` | Token `prv` is missing or does not match the guard's user model identifier. | Ensure the token was issued for the same user model, or implement `JWTSubjectModel() string` consistently across services. |
 | `jwtauth.ErrTokenBlacklisted` | Token was invalidated or rotated and any grace period has elapsed, or a second concurrent refresh raced with `BlacklistGracePeriod == 0`. | Use the replacement token returned in `Authorization: Bearer ...`, or configure a short `JWT_BLACKLIST_GRACE_PERIOD` for concurrent SPA requests. |
 | `jwtauth.ErrBlacklistDisabled` | `Invalidate` called while `BlacklistEnabled` is `false`. | Enable `JWT_BLACKLIST_ENABLED=true` if your application needs revocation. |
-| `jwtauth.ErrStorage` | Cache backend error, missing application context, or `CACHE_STORE=discard`. | Configure a real cache store (`memory` for single-process tests, `redis` or `database` in production). |
+| `jwtauth.ErrStorage` | Cache backend error, missing application context, or a rejected `DiscardStore` or `FailoverStore`. | Use a single authoritative store with atomic insertion, durable writes, and no eviction of active entries. |
 | `jwtauth.ErrUserNotDefined` | Valid JWT `sub` claim did not match any record in `auth.Users[U]`. | Verify the user exists in the store and that `AuthIdentifier()` returns the same string used in `sub`. |
 
 ## Frequently asked questions
 
 ### Why does logging a `jwtauth.Token` print `[REDACTED]`?
 
-`Token`, `Secret`, `KeySet`, `Config`, and `Payload` redact credentials by default so accidental `fmt` or `slog` calls cannot leak bearer tokens or secrets. Call `token.Raw()` only where you intentionally serialize the JWT to the client.
+`Token`, `Secret`, `KeySet`, `Payload`, `Manager`, and both config types redact credential values in `fmt` and `slog` output. Call `token.Raw()` only where you intentionally serialize the JWT to the client.
 
 ### How do I inspect decoded claims inside a Laravel for Go handler?
 
