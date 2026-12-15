@@ -59,6 +59,10 @@ func (u *cookbookUsers) FindForLogin(_ context.Context, login string) (*cookbook
 	return nil, nil
 }
 
+func (u *cookbookUsers) FindByEmail(ctx context.Context, email string) (*cookbookAccount, error) {
+	return u.FindForLogin(ctx, email)
+}
+
 func (*cookbookUsers) UpdatePassword(context.Context, *cookbookAccount, string) error { return nil }
 func (*cookbookUsers) UpdateRememberToken(context.Context, *cookbookAccount, string) error {
 	return nil
