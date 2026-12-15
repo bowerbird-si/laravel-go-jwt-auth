@@ -60,6 +60,10 @@ func (s *accountStore) FindForLogin(_ context.Context, login string) (*account, 
 	return nil, nil
 }
 
+func (s *accountStore) FindByEmail(ctx context.Context, email string) (*account, error) {
+	return s.FindForLogin(ctx, email)
+}
+
 func (*accountStore) UpdatePassword(context.Context, *account, string) error      { return nil }
 func (*accountStore) UpdateRememberToken(context.Context, *account, string) error { return nil }
 
