@@ -80,7 +80,11 @@ type RefreshToken struct {
 }
 
 // Handle rotates the request token and sends the replacement in the response's
-// Authorization header, like PHP's RefreshToken::handle.
+// Authorization header, like PHP's RefreshToken::handle. Rotation runs only for
+// buffered 2xx responses without a Cause (skipping deferred file, download,
+// stream, and wrapped http.Handler responses whose final status is decided
+// during write). Custom error renderers on renewed routes should return a
+// non-2xx status to suppress rotation.
 func (m RefreshToken) Handle(r *web.Request, next web.Next) *web.Response {
 	svc := serviceFrom(r)
 	token, err := parseToken(r, svc)
@@ -115,7 +119,9 @@ type AuthenticateAndRenew[U auth.Authenticatable] struct {
 }
 
 // Handle authenticates the user, runs the handler, and rotates the JWT, like
-// PHP's AuthenticateAndRenew::handle. A refresh failure returns 401 after the
+// PHP's AuthenticateAndRenew::handle. Rotation runs only for buffered 2xx
+// responses without a Cause (skipping deferred file, download, stream, and
+// wrapped http.Handler responses). A refresh failure returns 401 after the
 // handler has run.
 func (m AuthenticateAndRenew[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	r, token, err := authenticate(r, m.Guard)
@@ -139,7 +145,22 @@ func (m AuthenticateAndRenew[U]) Handle(r *web.Request, next web.Next) *web.Resp
 }
 
 func canRenew(response *web.Response) bool {
-	return response != nil && response.Status >= 200 && response.Status < 300 && response.Cause() == nil
+	if response == nil || response.Cause() != nil {
+		return false
+	}
+	status := response.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if status < 200 || status >= 300 {
+		return false
+	}
+	// Buffered responses set Body != nil (even when empty, such as web.Text(""))
+	// or use 204 No Content. Deferred file, download, stream, and wrapped
+	// http.Handler responses leave Body nil and settle their status and headers
+	// during write (for example 304 or 416, where http.ServeContent clears
+	// Cache-Control). Do not rotate tokens for them.
+	return response.Body != nil || status == http.StatusNoContent
 }
 
 func sendToken(response *web.Response, token jwtauth.Token) *web.Response {

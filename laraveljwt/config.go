@@ -180,7 +180,7 @@ func (c Config) coreSettings() (jwtauth.Config, error) {
 
 func (c Config) hasKeyMaterial() bool {
 	return !c.Secret.IsZero() || c.PrivateKey != "" || c.PublicKey != "" ||
-		len(c.VerificationKeyring) != 0 || len(c.VerificationKeyringPEM) != 0
+		c.VerificationKeyring != nil || c.VerificationKeyringPEM != nil
 }
 
 func (c Config) keys() (*jwtauth.KeySet, error) {

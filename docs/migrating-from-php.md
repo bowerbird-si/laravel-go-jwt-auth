@@ -88,8 +88,8 @@ See [the parity matrix](../parity.toml) for the fixture and test references.
 - JWT middleware integrates with Go `auth` and exposes the verified payload through `laraveljwt.PayloadFrom`. Use Go application code for actions formerly handled by PHP guard lifecycle events. `jwtauth.Manager` takes each raw token and its options per call.
 - The Go parser rejects ambiguous credentials and requires raw base64url JWT segments. Use `AuthHeaders{Strict: true}` for a single credential in the configured header. Tokens with duplicate JSON keys are rejected.
 - Typed guards require a matching `prv` on authentication, refresh, and invalidation. Use `WithStrictSubjectLock[User](false)` to accept tokens missing that claim during migration. Refresh checks `nbf` and preserves `aud` even with `WithResetClaims()`. Configured issuer and audience allowlists apply to both the incoming token and the replacement.
-- `Check` clears earlier identity on a guest request and propagates infrastructure and user-store errors. Both renewal middleware rotate only after a successful 2xx response without a cause and set `Cache-Control: no-store`.
-- `go run . jwt:generate-certs` accepts `--algo` for the key family, `--bits` for RSA key size, `--sha` for the signing hash size, `--passphrase` for private-key encryption, `--dir` for the key directory, `--force` to replace existing files, and `--env` for the environment file.
+- `Check` clears earlier identity on a guest request and propagates infrastructure and user-store errors. Both renewal middleware rotate only after a buffered 2xx response without a cause (skipping deferred file, download, stream, and wrapped `http.Handler` responses) and set `Cache-Control: no-store`.
+- `go run . jwt:generate-certs` generates RSA, EC, or Ed25519 keypairs with `--algo` for the key family, `--bits` for RSA key size, `--sha` for the signing hash size, `--passphrase` (or `JWT_PASSPHRASE`) for private-key encryption, `--dir` for the key directory, `--force` to replace existing files, and `--env` to update an existing dotenv file, instead of PHP's `--curve` and interactive `--ask-passphrase` flags.
 
 ## Migration traps
 

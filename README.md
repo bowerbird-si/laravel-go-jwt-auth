@@ -71,7 +71,7 @@ Follows [php-open-source-saver/jwt-auth](https://github.com/PHP-Open-Source-Save
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 56 | 42 | 14 | 0 | 112 | 2026-12-15 |
+| full | 56 | 40 | 16 | 0 | 112 | 2026-12-15 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-jwt-auth/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -82,9 +82,9 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - Laravel for Go uses typed providers and `JWT_*` environment settings. `laraveljwt.Package` has no `vendor:publish`, Lumen bindings, or global facade cache. Use `laraveljwt.RouteParams` for route parameters.
 - The Go standard library handles HS, RS, and ES signing and verification at 256, 384, and 512 bits. EdDSA interoperability is tested with an injected `lcobucci/jwt` 5.7.0 signer because upstream `Lcobucci::$signers` omits EdDSA by default. The deprecated Namshi provider is omitted.
 - Supply custom claims as Go maps in place of PHP's `ClaimFactory::extend` class map. `Payload.Get` looks up literal top-level keys. The typed guard uses Go `auth` without PHP guard lifecycle events or mutable request-local token state on `Manager`.
-- Go enforces stricter token and parser validation. Typed guards require a matching `prv` by default, refresh enforces `nbf` and preserves `aud`, and issuer and audience allowlists are optional. Optional authentication clears prior identity for guests and propagates infrastructure errors. Renewal sends a token only after a successful 2xx response without a cause.
+- Go enforces stricter token and parser validation. Typed guards require a matching `prv` by default, refresh enforces `nbf` and preserves `aud`, and issuer and audience allowlists are optional. Optional authentication clears prior identity for guests and propagates infrastructure errors. Renewal sends a token only after a buffered 2xx response without a cause.
 - `CacheStorage.Flush` clears the entire selected store. Use a dedicated store if you call it.
-- `jwt:generate-certs` supports `--algo`, `--bits`, `--sha`, `--passphrase`, `--dir`, `--force`, and `--env`.
+- `jwt:generate-certs` generates RSA, EC, or Ed25519 keypairs using `--algo`, `--bits`, `--sha`, `--passphrase`, `--dir`, `--force`, and `--env` (updating an existing dotenv file) without PHP's `--curve` or interactive `--ask-passphrase` flags.
 
 ## Installation and configuration
 
@@ -101,7 +101,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-jwt-auth/blob/main/do
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-67 tests · 112 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
+70 tests · 112 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

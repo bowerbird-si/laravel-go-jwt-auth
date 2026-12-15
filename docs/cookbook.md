@@ -68,7 +68,7 @@ func registerAuthRoutes(routes *routing.Router, guard *laraveljwt.Guard[account]
 **How it works and pitfalls:**
 
 - `guard.Logout(r, true)` revokes the token immediately and permanently (`forceForever = true`), bypassing any configured grace period.
-- `RefreshToken` verifies the old token before the handler. On a successful 2xx response without a cause, it atomically blacklists the old token and writes the new bearer token into the response `Authorization` header with `Cache-Control: no-store`.
+- `RefreshToken` verifies the old token before the handler. On a buffered 2xx response without a cause (excluding deferred file, download, stream, and wrapped `http.Handler` responses), it atomically blacklists the old token and writes the new bearer token into the response `Authorization` header with `Cache-Control: no-store`. Custom error renderers on renewed routes should return a non-2xx status to suppress rotation.
 - When `ResetClaims` is `true`, `sub`, `iat` (unless `RefreshIAT` is enabled), `aud`, `prv` (when subject locking is enabled), and configured `PersistentClaims` carry over to the refreshed token.
 
 ## 2. Asymmetric ES256 signing with `kid` key rotation

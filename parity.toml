@@ -487,8 +487,9 @@ tests = [
 [[ability]]
 id = "storage.laravel_cache"
 upstream = "Providers\\Storage\\Illuminate stores blacklist entries in the Laravel cache"
-status = "covered"
+status = "diverged"
 core = true
+reason = "CacheStorage.Flush clears the entire selected Laravel cache store rather than flushing a JWT tag."
 # The fixture uses the oracle's array storage. Go integration tests exercise Laravel cache.
 tests = [
   "laraveljwt/storage_test.go::TestCacheStorageRejectsFailover",
@@ -702,9 +703,10 @@ tests = [
 
 [[ability]]
 id = "console.jwt_generate_certs"
-upstream = "jwt:generate-certs Artisan command generates RSA/EC/Ed25519 keypairs and writes key paths to .env"
-status = "covered"
+upstream = "jwt:generate-certs Artisan command generates RSA/EC keypairs with --curve/--ask-passphrase and writes key paths to .env"
+status = "diverged"
 core = false
+reason = "Go supports RSA, EC, and Ed25519 keys with --algo, --bits, --sha, --passphrase, --dir, --force, and --env (updating an existing dotenv file) without --curve or interactive prompting."
 # The fixture records the PEM settings. Go command tests exercise key generation and dotenv writes.
 tests = [
   "laraveljwt/commands_test.go::TestGenerateCertsCommand",

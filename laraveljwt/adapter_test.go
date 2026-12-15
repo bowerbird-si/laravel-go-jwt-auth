@@ -883,10 +883,25 @@ func TestCredentialRedaction(t *testing.T) {
 
 func TestRequestLogsScrubLongJWTHeadersAndRouteCredentials(t *testing.T) {
 	var logs bytes.Buffer
-	opts := baseOptions(t, jwt.New())
+	opts := baseOptions(t, jwt.New(func(cfg *jwt.Config) {
+		cfg.MaxTokenBytes = 32768
+	}))
 	opts.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var issuerSeen string
+	guard := jwt.NewGuard[account]()
 	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
-		route.Get("/unparsed/{value}", func(*web.Request) *web.Response { return web.NoContent() })
+		route.Get("/unparsed/{value}", func(r *web.Request) *web.Response {
+			issued, err := guard.FromUser(r, &account{})
+			if err != nil {
+				return web.Fail(err)
+			}
+			payload, err := jwt.From(r).Decode(r, issued.Raw())
+			if err != nil {
+				return web.Fail(err)
+			}
+			issuerSeen, _ = payload.Issuer()
+			return web.NoContent()
+		})
 		route.Get("/credential/{token}", func(*web.Request) *web.Response {
 			return web.Fail(errors.New("request failed"))
 		})
@@ -895,10 +910,79 @@ func TestRequestLogsScrubLongJWTHeadersAndRouteCredentials(t *testing.T) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(" ", 120) + `{"alg":"HS256"}`))
 	longToken := header + ".e30.c2ln"
 	app.Get("/unparsed/" + longToken).AssertStatus(204)
+
+	// Issue a valid JWT exceeding the default 16 KiB limit (accepted under MaxTokenBytes=32768).
+	oversized, err := guard.FromUser(app.Context(), &account{}, jwtauth.WithIssueClaims(map[string]any{
+		"blob": strings.Repeat("a", 18000),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oversized.Raw()) <= jwtauth.DefaultMaxTokenBytes {
+		t.Fatalf("expected oversized token > %d bytes, got %d", jwtauth.DefaultMaxTokenBytes, len(oversized.Raw()))
+	}
+	app.Get("/unparsed/" + oversized.Raw()).AssertStatus(204)
+	if strings.Contains(issuerSeen, oversized.Raw()) || !strings.HasSuffix(issuerSeen, "/unparsed/%5Bredacted%5D") {
+		t.Fatalf("default issuer failed to scrub oversized JWT: %q", issuerSeen)
+	}
+
 	const routeValue = "opaque-route-credential"
 	app.Get("/credential/" + routeValue).AssertStatus(500)
-	if output := logs.String(); strings.Contains(output, longToken) || strings.Contains(output, routeValue) ||
-		!strings.Contains(output, "/unparsed/[redacted]") || !strings.Contains(output, "/credential/[redacted]") {
-		t.Fatal("request logs failed to scrub a potential JWT or bound token parameter")
+	if output := logs.String(); strings.Contains(output, longToken) || strings.Contains(output, oversized.Raw()) ||
+		strings.Contains(output, routeValue) || !strings.Contains(output, "/unparsed/[redacted]") ||
+		!strings.Contains(output, "/credential/[redacted]") {
+		t.Fatal("request logs failed to scrub a potential JWT, oversized JWT, or bound token parameter")
+	}
+}
+
+func TestRenewalSkipsDeferredFileResponses(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(filePath, []byte("hello world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := &accountStore{user: &account{}}
+	guard := jwt.NewGuard(jwt.WithUsers[account](store))
+	opts := baseOptions(t, jwt.New())
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		route.Get("/file-refresh", func(*web.Request) *web.Response {
+			return web.File(filePath).WithHeader("Cache-Control", "public, max-age=60")
+		}).Middleware(jwt.RefreshToken{})
+		route.Get("/file-renew", func(*web.Request) *web.Response {
+			return web.File(filePath).WithHeader("Cache-Control", "public, max-age=60")
+		}).Middleware(jwt.AuthenticateAndRenew[account]{Guard: guard})
+	}
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		headers map[string]string
+		want    int
+	}{
+		{name: "refresh 200 file", path: "/file-refresh", want: http.StatusOK},
+		{name: "refresh 304 conditional", path: "/file-refresh", headers: map[string]string{"If-Modified-Since": time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}, want: http.StatusNotModified},
+		{name: "refresh 416 bad range", path: "/file-refresh", headers: map[string]string{"Range": "bytes=999-1000"}, want: http.StatusRequestedRangeNotSatisfiable},
+		{name: "renew 200 file", path: "/file-renew", want: http.StatusOK},
+		{name: "renew 304 conditional", path: "/file-renew", headers: map[string]string{"If-Modified-Since": time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}, want: http.StatusNotModified},
+		{name: "renew 416 bad range", path: "/file-renew", headers: map[string]string{"Range": "bytes=999-1000"}, want: http.StatusRequestedRangeNotSatisfiable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, err := guard.FromUser(app.Context(), store.user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := app.WithHeader("Authorization", "Bearer "+token.Raw())
+			for k, v := range tc.headers {
+				req = req.WithHeader(k, v)
+			}
+			res := req.Get(tc.path).AssertStatus(tc.want)
+			if got := res.Header.Get("Authorization"); got != "" {
+				t.Fatalf("deferred file response unexpectedly attached Authorization header")
+			}
+			if _, err := jwt.From(app.Context()).Decode(app.Context(), token.Raw()); err != nil {
+				t.Fatalf("deferred file response unexpectedly revoked old token: %v", err)
+			}
+		})
 	}
 }

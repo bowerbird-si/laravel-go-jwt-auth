@@ -593,6 +593,34 @@ func TestRefreshForceForeverOverridesGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// On an unrevoked token, WithForceForever stores an immediate permanent
+	// revocation atomically and bypasses the 30s grace period.
+	fresh, err := manager.Issue(ctx, testSubject("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			if _, err := manager.Refresh(ctx, fresh.Raw(), WithForceForever()); err == nil {
+				wins.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent forced refresh produced %d replacements, want 1", wins.Load())
+	}
+	if _, err := manager.Decode(ctx, fresh.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+		t.Fatalf("forced refresh did not bypass grace immediately: %v", err)
+	}
+
+	// Against an existing grace entry, forced refresh fails closed without issuing
+	// another replacement; Invalidate(true) upgrades the grace entry permanently.
 	issued, err := manager.Issue(ctx, testSubject("1"))
 	if err != nil {
 		t.Fatal(err)
@@ -603,12 +631,125 @@ func TestRefreshForceForeverOverridesGrace(t *testing.T) {
 	if _, err := manager.Decode(ctx, issued.Raw()); err != nil {
 		t.Fatalf("ordinary refresh did not permit grace: %v", err)
 	}
-	if _, err := manager.Refresh(ctx, issued.Raw(), WithForceForever()); err != nil {
+	if _, err := manager.Refresh(ctx, issued.Raw(), WithForceForever()); !errors.Is(err, ErrTokenBlacklisted) {
+		t.Fatalf("forced refresh on an existing grace entry returned %v, want ErrTokenBlacklisted", err)
+	}
+	if err := manager.Invalidate(ctx, issued.Raw(), true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.Decode(ctx, issued.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
-		t.Fatalf("forced refresh did not end grace immediately: %v", err)
+		t.Fatalf("Invalidate(true) did not end grace immediately: %v", err)
 	}
+}
+
+func TestInvalidateDeadlinesBothOrderings(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("valid access token after refresh window closes", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		cfg := DefaultConfig()
+		cfg.Keys = testKeys(t)
+		cfg.TTL = DurationPtr(2 * time.Hour)
+		cfg.RefreshTTL = DurationPtr(10 * time.Minute)
+		cfg.Clock = func() time.Time { return now }
+		manager, err := NewManager(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok1, err := manager.Issue(ctx, testSubject("1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok2, err := manager.Issue(ctx, testSubject("2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Advance past refresh_ttl (10m) while still inside access ttl (2h).
+		now = now.Add(30 * time.Minute)
+		if _, err := manager.Decode(ctx, tok1.Raw()); err != nil {
+			t.Fatalf("access token should still be valid: %v", err)
+		}
+		if _, err := manager.Refresh(ctx, tok1.Raw()); !errors.Is(err, ErrTokenRefreshExpired) {
+			t.Fatalf("refresh should have expired, got %v", err)
+		}
+		if err := manager.Invalidate(ctx, tok1.Raw(), false); err != nil {
+			t.Fatalf("Invalidate failed on valid access token after refresh expiry: %v", err)
+		}
+		if _, err := manager.Decode(ctx, tok1.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+			t.Fatalf("Decode after Invalidate returned %v, want ErrTokenBlacklisted", err)
+		}
+		if err := manager.Invalidate(ctx, tok2.Raw(), true); err != nil {
+			t.Fatalf("Invalidate(true) failed on valid access token after refresh expiry: %v", err)
+		}
+		if _, err := manager.Decode(ctx, tok2.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+			t.Fatalf("Decode after Invalidate(true) returned %v, want ErrTokenBlacklisted", err)
+		}
+	})
+
+	t.Run("no-exp token after refresh window closes", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		cfg := DefaultConfig()
+		cfg.Keys = testKeys(t)
+		cfg.TTL = nil
+		cfg.RefreshTTL = DurationPtr(5 * time.Minute)
+		cfg.RequiredClaims = []string{"iss", "iat", "nbf", "sub", "jti"}
+		cfg.Clock = func() time.Time { return now }
+		manager, err := NewManager(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := manager.Issue(ctx, testSubject("1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+		if _, err := manager.Decode(ctx, tok.Raw()); err != nil {
+			t.Fatalf("no-exp token should remain decodable: %v", err)
+		}
+		if err := manager.Invalidate(ctx, tok.Raw(), false); err != nil {
+			t.Fatalf("Invalidate failed on no-exp token after refresh window: %v", err)
+		}
+		if _, err := manager.Decode(ctx, tok.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+			t.Fatalf("Decode after Invalidate returned %v, want ErrTokenBlacklisted", err)
+		}
+	})
+
+	t.Run("expired access token inside and past refresh window", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		cfg := DefaultConfig()
+		cfg.Keys = testKeys(t)
+		cfg.TTL = DurationPtr(5 * time.Minute)
+		cfg.RefreshTTL = DurationPtr(time.Hour)
+		cfg.Clock = func() time.Time { return now }
+		manager, err := NewManager(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok1, err := manager.Issue(ctx, testSubject("1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok2, err := manager.Issue(ctx, testSubject("2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Expired access token, still refreshable.
+		now = now.Add(10 * time.Minute)
+		if _, err := manager.Decode(ctx, tok1.Raw()); !errors.Is(err, ErrTokenExpired) {
+			t.Fatalf("expected expired access token, got %v", err)
+		}
+		if err := manager.Invalidate(ctx, tok1.Raw(), false); err != nil {
+			t.Fatalf("Invalidate failed on expired-but-refreshable token: %v", err)
+		}
+		if _, err := manager.Refresh(ctx, tok1.Raw()); !errors.Is(err, ErrTokenBlacklisted) {
+			t.Fatalf("Refresh after Invalidate returned %v, want ErrTokenBlacklisted", err)
+		}
+		// Past both deadlines -> ErrTokenRefreshExpired.
+		now = now.Add(2 * time.Hour)
+		if err := manager.Invalidate(ctx, tok2.Raw(), false); !errors.Is(err, ErrTokenRefreshExpired) {
+			t.Fatalf("Invalidate past both deadlines returned %v, want ErrTokenRefreshExpired", err)
+		}
+	})
 }
 
 func TestZeroGraceBlocksAcrossSkewedWorkers(t *testing.T) {

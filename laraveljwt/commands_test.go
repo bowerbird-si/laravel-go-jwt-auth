@@ -10,6 +10,7 @@ import (
 	jwtauth "github.com/bowerbird-si/laravel-go-jwt-auth"
 	jwt "github.com/bowerbird-si/laravel-go-jwt-auth/laraveljwt"
 	"github.com/joho/godotenv"
+	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -149,4 +150,33 @@ func TestUnconfiguredJWTServiceFailsClosed(t *testing.T) {
 		app.Get(path).AssertStatus(401)
 	}
 	app.Get("/check").AssertStatus(500)
+}
+
+func TestEmptyConfiguredKeyringFailsStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  func(*jwt.Config)
+	}{
+		{
+			name: "empty VerificationKeyring",
+			opt: func(cfg *jwt.Config) {
+				cfg.Algorithm = jwtauth.ES256
+				cfg.VerificationKeyring = map[string]any{}
+			},
+		},
+		{
+			name: "empty VerificationKeyringPEM",
+			opt: func(cfg *jwt.Config) {
+				cfg.Algorithm = jwtauth.ES256
+				cfg.VerificationKeyringPEM = map[string][]byte{}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t, jwt.New(tc.opt))
+			if _, err := laravel.New(opts); !errors.Is(err, jwtauth.ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig at startup, got %v", err)
+			}
+		})
+	}
 }

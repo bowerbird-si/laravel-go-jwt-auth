@@ -2,6 +2,7 @@ package jwtauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -411,13 +412,8 @@ func (m *Manager) Refresh(ctx context.Context, rawToken string, opts ...RefreshO
 		return Token{}, err
 	}
 	if !added {
-		if prior.blocks(now) || m.blacklist.grace == 0 {
+		if prior.blocks(now) || m.blacklist.grace == 0 || c.forceForever {
 			return Token{}, ErrTokenBlacklisted
-		}
-		if c.forceForever {
-			if err := m.blacklist.AddForever(ctx, payload); err != nil {
-				return Token{}, err
-			}
 		}
 	}
 	return replacement, nil
@@ -443,7 +439,10 @@ func (m *Manager) Invalidate(ctx context.Context, rawToken string, forceForever 
 		return ErrBlacklistDisabled
 	}
 	now := m.config.Clock()
-	payload, err := m.decode(ctx, rawToken, now, true)
+	payload, err := m.decode(ctx, rawToken, now, false)
+	if errors.Is(err, ErrTokenExpired) {
+		payload, err = m.decode(ctx, rawToken, now, true)
+	}
 	if err != nil {
 		return err
 	}

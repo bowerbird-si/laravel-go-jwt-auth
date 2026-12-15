@@ -343,14 +343,37 @@ func requestIssuer(r *web.Request, tokens ...string) string {
 	return r.Root() + strings.Join(parts, "/")
 }
 
-func looksLikeJWT(value string) bool {
-	// A Go URL can contain ordinary dotted names. Check the header prefix
-	// before redacting a potential compact JWT.
-	if jwtauth.ValidateTokenStructure(value, jwtauth.DefaultMaxTokenBytes) != nil {
+func isBase64URL(s string) bool {
+	if s == "" {
 		return false
 	}
-	header, _, _ := strings.Cut(value, ".")
-	decoded, err := base64.RawURLEncoding.DecodeString(header)
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func looksLikeJWT(value string) bool {
+	// A Go URL can contain ordinary dotted names. Check compact 3-part
+	// base64url structure and a bounded header prefix, independent of total
+	// token length so tokens above the default size limit are still scrubbed.
+	header, rest, ok := strings.Cut(value, ".")
+	if !ok {
+		return false
+	}
+	payload, sig, ok := strings.Cut(rest, ".")
+	if !ok || !isBase64URL(header) || !isBase64URL(payload) || !isBase64URL(sig) {
+		return false
+	}
+	prefix := header
+	if len(prefix) > 4096 {
+		prefix = prefix[:4096]
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(prefix)
 	return err == nil && bytes.HasPrefix(bytes.TrimSpace(decoded), []byte("{"))
 }
 
