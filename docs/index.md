@@ -5,7 +5,7 @@ Go port of [`php-open-source-saver/jwt-auth`](https://github.com/PHP-Open-Source
 The module splits into two packages:
 
 - `github.com/bowerbird-si/laravel-go-jwt-auth` (`package jwtauth`): a framework-free, Go standard-library-only JWT core for signing, verification, claim validation, refresh rotation, blacklisting, and HTTP token parsing.
-- `github.com/bowerbird-si/laravel-go-jwt-auth/laraveljwt`: the Laravel for Go v0.3.0 adapter providing `laraveljwt.Package`, `Guard[U]`, `auth.Via` integration, middleware, cache-backed blacklist storage, and console commands.
+- `github.com/bowerbird-si/laravel-go-jwt-auth/laraveljwt`: the Laravel for Go v0.4.0 adapter providing `laraveljwt.Package`, `Guard[U]`, `auth.Via` integration, middleware, cache-backed blacklist storage, and console commands.
 
 ## Reading order
 

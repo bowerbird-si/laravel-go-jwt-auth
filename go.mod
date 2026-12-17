@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/joho/godotenv v1.5.1
-	go.laravel.com v0.3.0
+	go.laravel.com v0.4.0
 )
 
 require (
