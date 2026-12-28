@@ -5,7 +5,7 @@ Install `laravel-go-jwt-auth`, generate a signing secret, register `laraveljwt.N
 ## Prerequisites
 
 - Go 1.27 or newer
-- Laravel for Go (`go.laravel.com`) v0.3.0 when using the `laraveljwt` adapter
+- Laravel for Go (`go.laravel.com`) v0.7.0 when using the `laraveljwt` adapter
 
 ## Install
 

@@ -10,7 +10,7 @@ Common failure symptoms, underlying error sentinels, causes, and fixes when runn
 | `invalid signing algorithm` (`ErrInvalidAlgorithm`) | `JWT_ALGO` is unsupported (such as `none` or a typo). | Set `JWT_ALGO` to one of `HS256`, `HS384`, `HS512`, `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512`, or `EdDSA`. |
 | `invalid configuration: invalid private PEM` or `unable to decrypt private PEM` | Key file is missing, is not a regular file, exceeds 64 KiB, uses an unsupported PEM header, or has the wrong `JWT_PASSPHRASE`. | Verify the `file://` path, file permissions, and `JWT_PASSPHRASE`. For RSA keys, confirm the key size is at least 2048 bits. |
 | `JWT_TTL=null` leaves TTL at 60 minutes | Laravel for Go's env loader treats literal `null` as unset. | Set `JWT_TTL=none` (or `JWT_REFRESH_TTL=none`), or set `cfg.TTL = nil` in a configure callback, and remove `"exp"` from `RequiredClaims`. |
-| `GOARCH=386` build fails in `laraveljwt` | `go.laravel.com@v0.3.0/pagination` has an integer overflow on 32-bit targets. | Import the root `jwtauth` package for 32-bit builds, or exclude `./laraveljwt/...` when testing with `GOARCH=386`. |
+| `GOARCH=386` build fails in `laraveljwt` | `go.laravel.com@v0.7.0/pagination` has an integer overflow on 32-bit targets. | Import the root `jwtauth` package for 32-bit builds, or exclude `./laraveljwt/...` when testing with `GOARCH=386`. |
 
 ## Token verification and refresh errors
 
