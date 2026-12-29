@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-29
+
 ### Changed
 
 - Declare `MIT AND BSD-3-Clause` as the package licence to cover the code translated from `lcobucci/jwt` 5.7.0, and include the BSD-3-Clause text in `LICENSES/BSD-3-Clause.txt`.
