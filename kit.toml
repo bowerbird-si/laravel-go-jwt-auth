@@ -12,6 +12,7 @@ language = "go"
 kind = "port"
 description = "Go port of php-open-source-saver/jwt-auth: JWT authentication guard, claims, blacklist, and token parsers. Community package, not affiliated with Laravel."
 status = "alpha"                # pre-release until the first release, then alpha | beta | stable
+license = "MIT AND BSD-3-Clause"
 laravel = true
 maintenance = "active"          # active | maintenance | unmaintained
 security_sensitive = true
