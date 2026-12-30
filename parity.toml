@@ -590,9 +590,11 @@ tests = [
 [[ability]]
 id = "jwt.subject_and_check"
 upstream = "JWT::fromSubject, fromUser, check, checkOrFail, payload, getClaim, setToken, unsetToken"
-status = "covered"
+status = "diverged"
+reason = "Issuance reserves the subject, subject binding, issuer, token ID and timestamp claims. Set these through the subject and manager options."
 core = true
 tests = [
+  "manager_test.go::TestIssueReservedClaims",
   "manager_test.go::TestManagerRefreshAndSubjectLock",
   "conformance_test.go::TestConformanceClaimsAndValidation",
   "conformance_test.go::TestConformanceManagerAndBlacklist",
@@ -658,8 +660,9 @@ id = "middleware.authenticate_and_renew"
 upstream = "Http\\Middleware\\AuthenticateAndRenew (jwt.renew) authenticates request and attaches refreshed Authorization: Bearer header"
 status = "diverged"
 core = false
-reason = "Rotates only on successful handler responses, which always carry Cache-Control: no-store."
+reason = "Checks the refresh window before the handler and rotates only on successful handler responses, which always carry Cache-Control: no-store."
 tests = [
+  "laraveljwt/adapter_test.go::TestRenewalWindowBeforeHandler",
   "laraveljwt/adapter_test.go::TestRenewalRequiresSuccessfulResponse/renew",
   "laraveljwt/conformance_test.go::TestAdapterConformanceGuardAndMiddleware",
   "testdata/conformance/guard-and-middleware.json#middleware-authenticate-and-renew",
