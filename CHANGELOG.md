@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Changed
 
 - **Breaking:** `Issue` rejects custom `sub`, `prv`, `jti`, `iss`, `iat`, `nbf` and `exp` claims from subjects and inline options.
