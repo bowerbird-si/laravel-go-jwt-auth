@@ -105,11 +105,12 @@ func (cmd *SecretCommand) Run(ctx context.Context, c *console.Console) error {
 
 // GenerateCertsCommand implements PHP's JWTGenerateCertCommand (jwt:generate-certs).
 type GenerateCertsCommand struct {
-	algorithm  string
-	bits, sha  int
-	dir, env   string
-	passphrase jwtauth.Secret
-	force      bool
+	algorithm      string
+	bits, sha      int
+	dir, env       string
+	passphrase     jwtauth.Secret
+	passphraseFile string
+	force          bool
 }
 
 // Name returns PHP's jwt:generate-certs command name.
@@ -126,6 +127,7 @@ func (cmd *GenerateCertsCommand) Flags(fs *flag.FlagSet) {
 	fs.IntVar(&cmd.bits, "bits", 2048, "RSA modulus size")
 	fs.IntVar(&cmd.sha, "sha", 512, "Digest size for RSA or EC (256, 384, or 512)")
 	fs.StringVar(&cmd.dir, "dir", "storage/certs", "Key output directory")
+	fs.StringVar(&cmd.passphraseFile, "passphrase-file", "", "Read the private key passphrase from a regular file")
 	fs.Func("passphrase", "Passphrase for the private key", func(value string) error {
 		cmd.passphrase = jwtauth.NewSecret([]byte(value))
 		return nil
@@ -175,6 +177,19 @@ func (cmd *GenerateCertsCommand) Run(ctx context.Context, _ *console.Console) er
 		}
 	}
 	passphrase := string(cmd.passphrase.Bytes())
+	if cmd.passphraseFile != "" {
+		if passphrase != "" {
+			return errors.New("choose one passphrase source")
+		}
+		data, err := readPEM(cmd.passphraseFile, "")
+		if err != nil {
+			return errors.New("could not read passphrase file")
+		}
+		passphrase = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+		if passphrase == "" || strings.ContainsAny(passphrase, "\r\n") {
+			return errors.New("expected a single nonempty passphrase line")
+		}
+	}
 	if envExists {
 		env, err = updateEnv(env, map[string]string{
 			"JWT_PRIVATE_KEY": "file://" + private, "JWT_PUBLIC_KEY": "file://" + public,
@@ -243,7 +258,12 @@ func readEnvFile(path string) ([]byte, bool, error) {
 	case err != nil || !info.Mode().IsRegular():
 		return nil, false, errors.New("dotenv must be a readable regular file")
 	}
-	data, err := os.ReadFile(path)
+	file, err := openRegular(path)
+	if err != nil {
+		return nil, false, errors.New("could not open dotenv file")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, false, errors.New("could not read dotenv file")
 	}

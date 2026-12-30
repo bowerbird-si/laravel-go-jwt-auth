@@ -301,9 +301,11 @@ func TestConformanceClaimsAndValidation(t *testing.T) {
 				"match_same_model": locked.CheckSubjectModel(modelA), "match_other_model": locked.CheckSubjectModel(modelB),
 				"match_when_prv_absent": unlocked.CheckSubjectModel(modelB)})
 		case "payload_matches":
-			claims := ct.Fields{"sub": int64(42), "jti": "jti-m1", "role": "admin"}
-			m := conformanceManager(t, DefaultConfig(), time.Unix(in.Int("now"), 0), nil)
-			token, err := m.Issue(t.Context(), testSubject("42"), WithIssuer("https://api.example.test"), WithIssueClaims(claims))
+			// This fixture compares a numeric subject after decoding a signed payload.
+			issued := in.Int("now")
+			claims := ct.Fields{"sub": int64(42), "jti": "jti-m1", "role": "admin", "iss": "https://api.example.test", "iat": issued, "nbf": issued, "exp": issued + 60}
+			m := conformanceManager(t, DefaultConfig(), time.Unix(issued, 0), nil)
+			token, err := m.Encode(claims)
 			ct.OK(t, err)
 			payload, err := m.Decode(t.Context(), token.Raw())
 			ct.OK(t, err)

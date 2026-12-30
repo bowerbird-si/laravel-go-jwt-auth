@@ -26,3 +26,11 @@ Trust boundaries, cryptographic guarantees, and operator responsibilities for `l
 - **Synchronize clocks:** Run NTP on servers and keep `JWT_LEEWAY` small (0 to a few seconds).
 
 See the full threat model in [design/threat-model.md](../design/threat-model.md) and the standard-library crypto decision in [design/decisions/0001-stdlib-crypto.md](../design/decisions/0001-stdlib-crypto.md).
+
+## Renewal and input keys
+
+`AuthenticateAndRenew` checks access and refresh eligibility before the handler runs. The check does not reserve the token. Even with zero grace, concurrent requests can both enter the handler before one wins rotation. Make writes idempotent. A token can also expire during a handler.
+
+Configure form and query parsers at registration time so Laravel excludes their keys from flashed input. A custom parser can supply `InputKeys() []string`. For parsers added after startup, register the keys yourself in `web.Errors.DontFlash`.
+
+`jwt:generate-certs --passphrase-file path` reads a single line from a regular file of at most 64 KiB. Protect the file and any existing dotenv file, which receives the passphrase. If dotenv is absent, the command writes only the key pair.

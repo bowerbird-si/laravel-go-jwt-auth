@@ -175,3 +175,51 @@ func DefaultParsers(cfg Config) []RequestParser {
 	return []RequestParser{AuthHeaders{}, QueryString{}, InputSource{}, RouteParams{},
 		Cookies{Key: cfg.CookieKeyName, Decrypt: cfg.DecryptCookies}}
 }
+
+// parserInputKeys collects registration-time keys. Custom parsers can expose
+// the form and query keys they consume through InputKeys.
+func parserInputKeys(parsers []RequestParser) []string {
+	keys := []string{"token"}
+	add := func(key string) {
+		if key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	for _, parser := range parsers {
+		var source any = parser
+		if wrapped, ok := parser.(coreParser); ok {
+			source = wrapped.parser
+		}
+		switch p := source.(type) {
+		case InputSource:
+			add(p.Key)
+		case *InputSource:
+			if p != nil {
+				add(p.Key)
+			}
+		case QueryString:
+			add(p.Key)
+		case *QueryString:
+			if p != nil {
+				add(p.Key)
+			}
+		case jwtauth.InputSource:
+			add(p.Key)
+		case *jwtauth.InputSource:
+			if p != nil {
+				add(p.Key)
+			}
+		case jwtauth.QueryString:
+			add(p.Key)
+		case *jwtauth.QueryString:
+			if p != nil {
+				add(p.Key)
+			}
+		case interface{ InputKeys() []string }:
+			for _, key := range p.InputKeys() {
+				add(key)
+			}
+		}
+	}
+	return keys
+}

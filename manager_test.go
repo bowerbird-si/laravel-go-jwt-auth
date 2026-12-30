@@ -779,3 +779,28 @@ func TestZeroGraceBlocksAcrossSkewedWorkers(t *testing.T) {
 		t.Fatalf("lagging reader accepted a revoked token: %v", err)
 	}
 }
+
+type claimSubject struct {
+	testSubject
+	claims map[string]any
+}
+
+func (s claimSubject) JWTCustomClaims() map[string]any { return s.claims }
+
+func TestIssueReservedClaims(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Keys = testKeys(t)
+	m, err := NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"sub", "prv", "jti", "iss", "iat", "nbf", "exp"} {
+		custom := map[string]any{key: nil}
+		if _, err := m.Issue(t.Context(), claimSubject{"1", custom}); !errors.Is(err, ErrInvalidClaim) {
+			t.Errorf("subject %s: %v", key, err)
+		}
+		if _, err := m.Issue(t.Context(), testSubject("1"), WithIssueClaims(custom)); !errors.Is(err, ErrInvalidClaim) {
+			t.Errorf("inline %s: %v", key, err)
+		}
+	}
+}

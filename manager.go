@@ -129,7 +129,15 @@ func (m *Manager) Issue(ctx context.Context, subject Subject, opts ...IssueOptio
 	if m.config.LockSubject {
 		claims["prv"] = SubjectModelHash(subjectModel(subject))
 	}
-	maps.Copy(claims, subject.JWTCustomClaims())
+	custom := subject.JWTCustomClaims()
+	for _, key := range []string{"sub", "prv", "jti", "iss", "iat", "nbf", "exp"} {
+		_, fromSubject := custom[key]
+		_, inline := c.claims[key]
+		if fromSubject || inline {
+			return Token{}, failure(ErrInvalidClaim, "issue token", "reserved custom claim")
+		}
+	}
+	maps.Copy(claims, custom)
 	maps.Copy(claims, c.claims)
 	return m.validateAndEncode(claims, now, subjectPolicy{})
 }

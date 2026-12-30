@@ -118,7 +118,7 @@ type AuthenticateAndRenew[U auth.Authenticatable] struct {
 	Guard *Guard[U]
 }
 
-// Handle authenticates the user, runs the handler, and rotates the JWT, like
+// Handle authenticates the user, checks renewal eligibility, runs the handler, and rotates the JWT, like
 // PHP's AuthenticateAndRenew::handle. Rotation runs only for buffered 2xx
 // responses without a Cause (skipping deferred file, download, stream, and
 // wrapped http.Handler responses). A refresh failure returns 401 after the
@@ -128,11 +128,15 @@ func (m AuthenticateAndRenew[U]) Handle(r *web.Request, next web.Next) *web.Resp
 	if err != nil {
 		return web.Fail(unauthorized())
 	}
+	svc := serviceFrom(r)
+	if err := svc.manager.VerifyRefreshable(r, token.Raw()); err != nil {
+		return web.Fail(unauthorized())
+	}
 	response := next(r)
 	if !canRenew(response) {
 		return response
 	}
-	svc := serviceFrom(r)
+
 	guard := m.Guard
 	if guard == nil {
 		guard = NewGuard[U]()

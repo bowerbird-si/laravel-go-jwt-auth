@@ -53,3 +53,7 @@ Adversaries:
 ## Pre-release verification
 
 Before releasing, run the independent `review-port` audit, the independent security review, all conformance and security tests, race detector (`go test -race`), and the Go fuzz targets over their seed corpora.
+
+## Issuance and renewal
+
+The subject and inline claim maps cannot replace registered issuance fields. Renewal checks the refresh window before entering a handler and checks again during rotation. A precheck reserves no storage entry. Use idempotent handlers for concurrent requests. Registered form input keys are excluded from flashed input.

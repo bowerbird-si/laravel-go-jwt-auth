@@ -421,7 +421,7 @@ func readPEM(path, basePath string) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxPEMBytes {
 		return nil, invalid
 	}
-	file, err := os.Open(path)
+	file, err := openRegular(path)
 	if err != nil {
 		return nil, invalid
 	}
@@ -438,3 +438,16 @@ func readPEM(path, basePath string) ([]byte, error) {
 }
 
 var errEnvironment = errors.New("laraveljwt: application environment is invalid")
+
+func openRegular(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, os.ErrInvalid
+	}
+	return file, nil
+}

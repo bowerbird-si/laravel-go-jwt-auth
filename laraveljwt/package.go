@@ -75,7 +75,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	svc.config, svc.parser = cfg.clone(), NewParser(parsers...)
 	app.Services(svc)
 	app.Commands(&SecretCommand{}, &GenerateCertsCommand{})
-	app.Errors(web.Errors{DontFlash: []string{"token"}})
+	app.Errors(web.Errors{DontFlash: parserInputKeys(parsers)})
 	app.Middleware(func(m *laravel.Middleware) {
 		m.Global.Prepend(web.MiddlewareFunc(retainLogRequest))
 	})

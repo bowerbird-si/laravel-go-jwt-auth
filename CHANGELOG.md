@@ -6,6 +6,28 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Issue` rejects custom `sub`, `prv`, `jti`, `iss`, `iat`, `nbf` and `exp` claims from subjects and inline options.
+- **Breaking:** `AuthenticateAndRenew` checks the refresh window before calling the handler.
+- Register parser input keys with Laravel's old input exclusions. Key and dotenv reads require regular files. The certificate command accepts `--passphrase-file`.
+
+### Migration from 0.3
+
+Before:
+
+```go
+manager.Issue(ctx, user, jwtauth.WithIssueClaims(map[string]any{"iss": issuer}))
+```
+
+After:
+
+```go
+manager.Issue(ctx, user, jwtauth.WithIssuer(issuer))
+```
+
+Set the user ID through `JWTIdentifier`, the lifetime through `WithIssueTTL` and the ID generator through `Config.JTI`. Use ordinary authentication on routes that do not require renewal.
+
 ## [0.3.1] - 2026-12-29
 
 ### Changed

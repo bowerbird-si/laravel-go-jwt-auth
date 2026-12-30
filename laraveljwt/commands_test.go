@@ -180,3 +180,19 @@ func TestEmptyConfiguredKeyringFailsStartup(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateCertsWithoutDotenv(t *testing.T) {
+	app := laraveltest.New(t, baseOptions(t, jwt.New()))
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	pass := filepath.Join(dir, "pass")
+	if err := os.WriteFile(pass, []byte(secret(t)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.CommandArgs([]string{"jwt:generate-certs", "--algo", "ed25519", "--dir", dir, "--env", path, "--passphrase-file", pass}).AssertSuccessful()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unexpected dotenv creation")
+	}
+	mode(t, filepath.Join(dir, "jwt-ed25519-2048-private.pem"), 0600)
+	mode(t, filepath.Join(dir, "jwt-ed25519-2048-public.pem"), 0644)
+}

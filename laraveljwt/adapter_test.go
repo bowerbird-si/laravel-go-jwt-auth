@@ -990,3 +990,30 @@ func TestRenewalSkipsDeferredFileResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestRenewalWindowBeforeHandler(t *testing.T) {
+	var elapsed atomic.Int64
+	now := time.Now().Truncate(time.Second)
+	opts := baseOptions(t, jwt.New(func(c *jwt.Config) {
+		c.Clock = func() time.Time { return now.Add(time.Duration(elapsed.Load()) * time.Second) }
+		c.RefreshTTL = jwtauth.DurationPtr(time.Second)
+	}))
+	var calls atomic.Int64
+	opts.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+		guard := jwt.NewGuard(jwt.WithUsers[account](&accountStore{user: &account{}}))
+		route.Get("/renew", func(*web.Request) *web.Response { calls.Add(1); return web.Text("ok") }).Middleware(jwt.AuthenticateAndRenew[account]{Guard: guard})
+	}
+	app := laraveltest.New(t, opts, laraveltest.Env(map[string]string{"JWT_SECRET": secret(t)}))
+	token, err := jwt.NewGuard[account]().FromUser(app.Context(), &account{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed.Store(2)
+	if _, err := jwt.From(app.Context()).Decode(app.Context(), token.Raw()); err != nil {
+		t.Fatal(err)
+	}
+	app.WithToken(token.Raw()).Get("/renew").AssertStatus(401)
+	if calls.Load() != 0 {
+		t.Fatal("handler ran outside the refresh window")
+	}
+}

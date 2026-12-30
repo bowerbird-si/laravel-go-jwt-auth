@@ -3,6 +3,12 @@ package laraveljwt_test
 import (
 	"context"
 	"errors"
+	goredis "github.com/redis/go-redis/v9"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/redis"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -66,8 +72,14 @@ func TestCacheStorage(t *testing.T) {
 	if removed, err := s.Destroy(ctx, "two"); err != nil || removed {
 		t.Fatal("Destroy found an absent revocation")
 	}
+	if err := named.memory.Put(ctx, "outside", []byte("sentinel"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Flush(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if v, err := named.memory.Get(ctx, "outside"); err != nil || v != nil {
+		t.Fatal("Flush must clear the selected store including unrelated keys")
 	}
 	if _, found, err := s.Get(ctx, "one"); err != nil || found {
 		t.Fatal("Flush did not remove the remaining revocation")
@@ -196,5 +208,91 @@ func TestCacheStorageImmediateWireCompatibility(t *testing.T) {
 	}
 	if read, found, err := storage.Get(ctx, "legacy"); err != nil || !found || read.Immediate || read.ValidUntil != 1000 {
 		t.Fatalf("legacy revocation did not round-trip: %+v, %v", read, err)
+	}
+}
+
+func TestSharedDatabaseRefresh(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "cache.sqlite")
+	var connections []*db.DB
+	var stores []cache.Store
+	for range 2 {
+		conn, err := db.Open(db.Config{URL: url}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		connections = append(connections, conn)
+		stores = append(stores, cache.NewDatabaseStore(conn, "cache", conn, "cache_locks"))
+	}
+	if err := cache.CreateTables(connections[0].Context(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	checkSharedRefresh(t, stores, func() {
+		if _, err := connections[0].Exec(t.Context(), "DROP TABLE cache"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestSharedRedisRefresh(t *testing.T) {
+	socket := os.Getenv("JWT_TEST_REDIS_SOCKET")
+	if socket == "" {
+		t.Skip("set JWT_TEST_REDIS_SOCKET to an isolated local Redis socket to test shared refresh")
+	}
+	var stores []cache.Store
+	var clients []*goredis.Client
+	for range 2 {
+		client := goredis.NewClient(&goredis.Options{Network: "unix", Addr: socket})
+		clients = append(clients, client)
+		stores = append(stores, redis.NewCacheStore(client, client))
+	}
+	closeClients := sync.OnceFunc(func() {
+		for _, c := range clients {
+			_ = c.Close()
+		}
+	})
+	t.Cleanup(closeClients)
+	checkSharedRefresh(t, stores, closeClients)
+}
+
+func checkSharedRefresh(t *testing.T, stores []cache.Store, fail func()) {
+	t.Helper()
+	raw := secret(t)
+	var managers []*jwtauth.Manager
+	var token jwtauth.Token
+	for i, store := range stores {
+		app := laraveltest.New(t, baseOptions(t, jwt.New(func(cfg *jwt.Config) {
+			cfg.Secret = jwtauth.NewSecret([]byte(raw))
+			cfg.Storage = jwt.NewCacheStorage(jwt.WithCache(cache.New(store, "")))
+		})))
+		managers = append(managers, jwt.From(app.Context()))
+		if i == 0 {
+			var err error
+			token, err = jwt.NewGuard[account]().FromUser(app.Context(), &account{})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	var winners atomic.Int64
+	for _, m := range managers {
+		wg.Go(func() {
+			if _, err := m.Refresh(t.Context(), token.Raw()); err == nil {
+				winners.Add(1)
+			} else if !errors.Is(err, jwtauth.ErrTokenBlacklisted) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if winners.Load() != 1 {
+		t.Fatal("expected one successful refresh")
+	}
+	fail()
+	for _, m := range managers {
+		if _, err := m.Refresh(t.Context(), token.Raw()); !errors.Is(err, jwtauth.ErrStorage) {
+			t.Fatalf("expected storage error: %v", err)
+		}
 	}
 }
